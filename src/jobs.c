@@ -1,56 +1,145 @@
-#include <jobs.h>
+#include "jobs.h"
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <signal.h>
+#include <errno.h>
+#include <sys/wait.h>
+
+JobState calc_job_state(Job *j) {
+    if (j == NULL || j->proc_list == NULL) {
+        return JOB_DONE;
+    }
+
+    int all_done = 1;
+    ProcNode *proc = j->proc_list;
+    while (proc != NULL) {
+        if (proc->state == PROC_STOPPED) {
+            return JOB_STOPPED;
+        } else if (proc->state == PROC_RUNNING) {
+            all_done = 0;
+        }
+        proc = proc->next;
+    }
+    return all_done ? JOB_DONE : JOB_RUNNING;
+}
+
+// Создаем нод процесса
+ProcNode *make_proc_node(pid_t pid) {
+    ProcNode *new = malloc(sizeof(ProcNode));
+    if (new == NULL) {
+        perror("malloc");
+        exit(1);
+    }
+    new->next = NULL;
+    new->pid = pid;
+    new->state = PROC_RUNNING;
+    return new;
+}
+
+// Лист нодов процесса
+ProcNode *make_proc_list(pid_t pids[], int len) {
+    if (len == 0) {
+        return NULL;
+    }
+    ProcNode *new = make_proc_node(pids[0]);
+    new->next = make_proc_list(pids + 1, len - 1);
+    return new;
+}
+
+// Очизаем список процессов
+void free_proc_list(ProcNode *proc) {
+    ProcNode *prev = NULL;
+    ProcNode *cur = proc;
+    while (cur != NULL) {
+        prev = cur;
+        cur = cur->next;
+        free(prev);
+    }
+}
+
+Job *make_job(int id, pid_t pgid, pid_t pids[], int len, char *command) {
+    Job *new = malloc(sizeof(Job));
+    new->id = id;
+    new->pgid = pgid;
+    new->proc_list = make_proc_list(pids, len);
+    new->len = len;
+    
+    new->command = command != NULL ? strdup(command) : NULL;
+    new->next = NULL;
+    new->state = calc_job_state(new);
+    return new;
+}
+
+void free_job(Job *j) {
+    if (j == NULL) {
+        return;
+    }
+    free_proc_list(j->proc_list);
+    free(j->command);
+    free(j);
+}
 
 // инициализируем таблицу
 void init_jobs() {
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        job_table[i].id = 0;
-        job_table[i].pgid = 0;
-        job_table[i].state = JOB_DONE;
-        job_table[i].command = NULL;
-    }
+    job_table.head = NULL;
+    job_table.tail = NULL;
+    job_table.size = 0;
     next_job_id = 1;
     current_job = NULL;
     previous_job = NULL;
 }
 
 // добавляем задание в таблицу
-int add_job(pid_t pgid, char *command) {
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        if (job_table[i].id == 0) {
-            job_table[i].id = next_job_id++;
-            job_table[i].pgid = pgid;
-            job_table[i].state = JOB_RUNNING;
+int add_job(pid_t pgid, char *command, pid_t pids[], int len) {
+    int id = next_job_id++;
 
-            if (command != NULL) {
-                job_table[i].command = strdup(command);
-            } else {
-                job_table[i].command = "";
-            }
-            return job_table[i].id;
-        }
+    Job *new = make_job(id, pgid, pids, len, command);
+
+    if (job_table.head == NULL) {
+        job_table.head = new;
+        job_table.tail = new;
+    } else {
+        job_table.tail->next = new;
+        job_table.tail = new;
     }
-    return -1;
+
+    ++(job_table.size);
+
+    update_job_pointers();
+
+    return new->id;
 }
 
 // удаляем задание из таблицы
 void remove_job_by_id(int id) {
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        if (job_table[i].id == id) {
-            if (job_table[i].command != NULL) {
-                free(job_table[i].command);
-                job_table[i].command = NULL;
-            }
-            job_table[i].id = 0;
-            job_table[i].pgid = 0;
-            job_table[i].state = JOB_DONE;
-            break;
+    Job *prev = NULL;
+    Job *cur = job_table.head;
+    while (cur != NULL && cur->id != id) {
+        prev = cur;
+        cur = cur->next;
+    }
+
+    if (cur == NULL || cur->id != id) {
+        return;
+    }
+
+    if (prev != NULL) {
+        prev->next = cur->next;
+        if (cur == job_table.tail) {
+            job_table.tail = prev;
+        }
+    } else {
+        job_table.head = cur->next;
+        if (cur->next == NULL) {
+            job_table.tail = NULL;
         }
     }
+    
+    free_job(cur);
+    --(job_table.size);
+
     update_job_pointers();
 }
 
@@ -58,15 +147,14 @@ void remove_job_by_id(int id) {
 void update_job_pointers(void) {
     Job *new_cur = NULL;
     Job *new_prev = NULL;
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        if (job_table[i].id != 0 && job_table[i].state != JOB_DONE) {
-            if (new_cur == NULL) {
-                new_cur = &job_table[i];
-            } else if (new_prev == NULL) {
-                new_prev = &job_table[i];
-                break;
-            }
+
+    Job *cur = job_table.head;
+    while (cur != NULL) {
+        if (cur->state != JOB_DONE) {
+            new_prev = new_cur;
+            new_cur = cur;
         }
+        cur = cur->next;
     }
     current_job = new_cur;
     previous_job = new_prev;
@@ -74,12 +162,11 @@ void update_job_pointers(void) {
 
 // поиск задания по номеру
 Job *find_job_by_id(int id) {
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        if (job_table[i].id == id) {
-            return &job_table[i];
-        }
+    Job *cur = job_table.head;
+    while (cur != NULL && cur->id != id) {
+        cur = cur->next;
     }
-    return NULL;
+    return cur;
 }
 
 // поиск по имени
@@ -114,46 +201,80 @@ Job *get_prev_job(void) {
 }
 
 Job *get_job_by_ind(int index) {
-    if (index < 0 || index > MAX_JOBS
-        || job_table[index].id == 0 || job_table[index].state == JOB_DONE) {
+    if (index < 0 || index >= job_table.size) {
         return NULL;
     }
-    return &job_table[index];
+
+    Job *cur = job_table.head;
+    while (cur != NULL && index > 0) {
+        cur = cur->next;
+        --index;
+    }
+
+    if (cur == NULL || cur->state == JOB_DONE) {
+        return NULL;
+    }
+
+    return cur;
+}
+
+void update_job_proc_list(Job *j) {
+    int status;
+    ProcNode *proc = j->proc_list;
+    while (proc != NULL) {
+        if (proc->state == PROC_DONE) {
+            proc = proc->next;
+            continue;
+        }
+
+        pid_t pid;
+        do {
+            pid = waitpid(proc->pid, &status, WNOHANG | WUNTRACED | WCONTINUED);
+        } while (pid == -1 && errno == EINTR);
+
+        if (pid > 0) {
+            if (WIFSTOPPED(status)) {
+                proc->state = PROC_STOPPED;
+            } else if (WIFCONTINUED(status)) {
+                proc->state = PROC_RUNNING;
+            } else if (WIFEXITED(status) || WIFSIGNALED(status)) {
+                proc->state = PROC_DONE;
+            }
+        } else if (pid == -1 && errno == ECHILD) {
+            proc->state = PROC_DONE;
+        }
+
+        proc = proc->next;
+    }
+
+    j->state = calc_job_state(j);
 }
 
 // обновляем таблицу, обновляя состояния и удаляя завершившиеся задания
 void update_jobs(void) {
-    int status;
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        if (job_table[i].id != 0 && job_table[i].state != JOB_DONE) {
-            pid_t pid = waitpid(-job_table[i].pgid, &status, WNOHANG | WUNTRACED | WCONTINUED);
-            if (pid > 0) {
-                if (WIFSTOPPED(status)) {
-                    job_table[i].state = JOB_STOPPED;
-                } else if (WIFCONTINUED(status)) {
-                    job_table[i].state = JOB_RUNNING;
-                } else {
-                    job_table[i].state = JOB_DONE;
-                    remove_job_by_id(job_table[i].id);
-                }
-            } else if (pid == 0) {
-
-            } else {
-                if (kill(-job_table[i].pgid, 0) < 0) {
-                    job_table[i].state = JOB_DONE;
-                    remove_job_by_id(job_table[i].id);
-                }
-            }
+    Job *cur = job_table.head;
+    while (cur != NULL) {
+        Job *next = cur->next;
+        if (cur->state != JOB_DONE) {
+            update_job_proc_list(cur);
         }
+
+        if (cur->state == JOB_DONE) {
+            remove_job_by_id(cur->id);
+        }
+        cur = next;
     }
+
     update_job_pointers();
 }
 
 int has_active_jobs(void) {
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        if (job_table[i].id != 0 && job_table[i].state != JOB_DONE) {
+    Job *cur = job_table.head;
+    while (cur != NULL) {
+        if (cur->state != JOB_DONE) {
             return 1;
         }
+        cur = cur->next;
     }
     return 0;
 }

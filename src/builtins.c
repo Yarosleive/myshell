@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <errno.h>
 
 Builtin builtins[] = {
     {"cd", builtin_cd},
@@ -107,28 +108,51 @@ int builtin_help(char **args) {
 /* Выводим список текущих заданий
 Обновляем сам список, затем проходимся по нему */
 int builtin_jobs(char **args) {
+    (void)args;
     update_jobs();
-    for (int i = 0; i < MAX_JOBS; ++i) {
-        Job *job = get_job_by_ind(i);
-        if (job != NULL && job->state != JOB_DONE) {
-            char marker;
-            if (job == get_cur_job()) {
-                marker = '+';
-            } else if (job == get_prev_job()) {
-                marker = '-';
-            } else {
-                marker = ' ';
-            }
-            const char *state;
-            if (job->state == JOB_RUNNING) {
-                state = "Running";
-            } else {
-                state = "Stopped";
-            }
-            printf("[%d]%c  %s\t\t%s\n", job->id, marker, state, job->command);
+
+    for (Job *job = job_table.head; job != NULL; job = job->next) {
+        if (job->state == JOB_DONE) {
+            continue;
+        }
+        char marker = ' ';
+        if (job == get_cur_job()) {
+            marker = '+';
+        } else if (job == get_prev_job()) {
+            marker = '-';
+        }
+
+        const char *state = job->state == JOB_RUNNING  ? "Running" : "Stopped";
+        printf("[%d]%c  %s\t\t%s\n", job->id, marker, state, job->command);
+    }
+
+    return 0;
+}
+
+void set_procs_running(Job *j) {
+    if (j == NULL) {
+        return;
+    }
+
+    for (ProcNode *proc = j->proc_list; proc != NULL; proc = proc->next) {
+        if (proc->state == PROC_STOPPED) {
+            proc->state = PROC_RUNNING;
         }
     }
-    return 0;
+
+    j->state = calc_job_state(j);
+}
+
+void set_proc_state_by_pid(pid_t pid, ProcState st) {
+    for (Job *j = job_table.head; j != NULL; j = j->next) {
+        for (ProcNode *proc = j->proc_list; proc != NULL; proc = proc->next) {
+            if (proc->pid == pid) {
+                proc->state = st;
+                j->state = calc_job_state(j);
+                return;
+            }
+        }
+    }
 }
 
 /*Перевод программы на передний план
@@ -141,7 +165,11 @@ int builtin_fg(char **args) {
         return 1;
     }
 
-    if (tcsetpgrp(STDIN_FILENO, job->pgid) < 0) {
+    int job_id = job->id;
+    pid_t pgid = job->pgid;
+    pid_t shell_pgid = getpgrp();
+
+    if (tcsetpgrp(STDIN_FILENO, pgid) < 0) {
         fprintf(stderr, "tcsetpgrp\n");
         return 1;
     }
@@ -149,33 +177,60 @@ int builtin_fg(char **args) {
     if (job->state == JOB_STOPPED) {
         if (kill(-job->pgid, SIGCONT) < 0) {
             fprintf(stderr, "kill sigcount\n");
-            tcsetpgrp(STDIN_FILENO, getpgrp());
+            tcsetpgrp(STDIN_FILENO, shell_pgid);
             return 1;
         }
+        set_procs_running(job);
     }
 
     job->state = JOB_RUNNING;
+    update_job_pointers();
 
-    int status;
-    if (waitpid(-job->pgid, &status, WUNTRACED) < 0) {
-        fprintf(stderr, "waitpid\n");
-        tcsetpgrp(STDIN_FILENO, getpgrp());
-        return 1;
+    int stopped = 0;
+    while (1) {
+        int status;
+        pid_t w;
+
+        do {
+            w = waitpid(-pgid, &status, WUNTRACED);
+        } while (w < 0 && errno == EINTR);
+
+        if (w < 0) {
+            if (errno == ECHILD) {
+                break;
+            }
+            perror("waitpid");
+            break;
+        }
+        if (WIFSTOPPED(status)) {
+            set_proc_state_by_pid(w, PROC_STOPPED);
+            stopped = 1;
+            break;
+        } else if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            set_proc_state_by_pid(w, PROC_DONE);
+        }
+
+        Job *cur = find_job_by_id(job_id);
+        if (cur == NULL || calc_job_state(cur) == JOB_DONE) {
+            break;
+        }
     }
 
-    if (tcsetpgrp(STDIN_FILENO, getpgrp()) < 0) {
+    if (tcsetpgrp(STDIN_FILENO, shell_pgid) < 0) {
         fprintf(stderr, "mysh: fg: failed to regain terminal control\n");
     }
 
-    if (WIFSTOPPED(status)) {
-        job->state = JOB_STOPPED;
-        printf("\n[%d]+  Stopped\t\t%s\n", job->id, job->command);
-    } else {
-        job->state = JOB_DONE;
-        remove_job_by_id(job->id);
+    Job *cur = find_job_by_id(job_id);
+    if (cur != NULL) {
+        if (stopped) {
+            cur->state = calc_job_state(cur);
+            printf("\n[%d]+  Stopped\t\t%s\n", cur->id,
+                cur->command ? cur->command : "");
+        } else {
+            cur->state = calc_job_state(cur);
+        }
     }
-
-    update_job_pointers();
+    update_jobs();
     return 0;
 }
 
@@ -193,6 +248,7 @@ int builtin_bg(char **args) {
     }
 
     JobState old_state = job->state;
+    set_procs_running(job);
     job->state = JOB_RUNNING;
 
     if (kill(-job->pgid, SIGCONT) < 0) {
@@ -201,11 +257,7 @@ int builtin_bg(char **args) {
         return 1;
     }
 
-    if (job->command != NULL) {
-        printf("[%d]  %s\n", job->id, job->command);
-    } else {
-        printf("[%d]  %s\n", job->id, "");
-    }
+    printf("[%d]  %s\n", job->id, job->command);
     update_job_pointers();
     return 0;
 }
@@ -301,7 +353,7 @@ int builtin_kill(char **args) {
             if (pid == 0 && target[0] != '0') {
                 fprintf(stderr, "args should be process or jobs\n");
                 status = 1;
-                continue;;
+                continue;
             }
 
             if (kill(pid, sig) < 0) {
@@ -322,9 +374,18 @@ int builtin_wait(char **args) {
     if (args[1] == NULL) {
         while (has_active_jobs()) {
             int status;
-            pid_t pid = waitpid(-1, &status, WUNTRACED);
+            pid_t pid;
+            do {
+                pid = waitpid(-1, &status, WUNTRACED);
+            } while (pid < 0 && errno == EINTR);
+
             if (pid < 0) {
                 break;
+            }
+            if (WIFSTOPPED(status)) {
+                set_proc_state_by_pid(pid, PROC_STOPPED);
+            } else if (WIFEXITED(status) || WIFSIGNALED(status)) {
+                set_proc_state_by_pid(pid, PROC_DONE);
             }
         }
         update_jobs();
@@ -332,30 +393,43 @@ int builtin_wait(char **args) {
     }
 
     char *target = args[1];
-    Job *job = NULL;
+    Job *job = find_job_by_spec(target);
 
-    if (target[0] == '%' || find_job_by_spec(target) != NULL) {
-        job = find_job_by_spec(target);
+    if (target[0] == '%' || job != NULL) {
         if (job == NULL) {
             fprintf(stderr, "no such job\n");
             return 1;
         }
+        int job_id = job->id;
         pid_t pgid = job->pgid;
-        int status = 0;
+        
+        while (1) {
+            Job *cur = find_job_by_id(job_id);
+            if (cur == NULL || cur->state == JOB_DONE) {
+                break;
+            }
+            int status = 0;
+            pid_t p;
 
-        while (find_job_by_id(job->id) != NULL && job->state != JOB_DONE) {
-            pid_t p = waitpid(-pgid, &status, WUNTRACED);
+            do {
+                p = waitpid(-pgid, &status, WUNTRACED);
+            } while (p < 0 && errno == EINTR);
+
             if (p < 0) {
                 break;
             }
 
-            update_jobs();
-
-            if (WIFEXITED(status)) {
+            if (WIFSTOPPED(status)) {
+                set_proc_state_by_pid(p, PROC_STOPPED);
+            } else if (WIFEXITED(status)) {
+                set_proc_state_by_pid(p, PROC_DONE);
                 last_status = WEXITSTATUS(status);
             } else if (WIFSIGNALED(status)) {
+                set_proc_state_by_pid(p, PROC_DONE);
                 last_status = 128 + WTERMSIG(status);
             }
+
+            update_jobs();
         }
     } else {
         pid_t pid = (pid_t)atoi(target);
@@ -365,16 +439,26 @@ int builtin_wait(char **args) {
         }
 
         int status;
-        if (waitpid(pid, &status, WUNTRACED) < 0) {
+        pid_t w;
+        do {
+            w = waitpid(pid, &status, WUNTRACED);
+        } while (w < 0 && errno == EINTR);
+
+        if (w < 0) {
             fprintf(stderr, "wait\n");
             return 127;
         }
-
-        if (WIFEXITED(status)) {
+        if (WIFSTOPPED(status)) {
+            set_proc_state_by_pid(w, PROC_STOPPED);
+        } else if (WIFEXITED(status)) {
+            set_proc_state_by_pid(w, PROC_DONE);
             last_status = WEXITSTATUS(status);
         } else if (WIFSIGNALED(status)) {
+            set_proc_state_by_pid(w, PROC_DONE);
             last_status = 128 + WTERMSIG(status);
         }
+        update_jobs();
     }
+
     return last_status;
 }

@@ -340,7 +340,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
 
     if (bg == 0 && is_builtin(args[0])) {
         if (strcmp(args[0], "cd") == 0) {
-            return builtin_cd(args);
+            exit(builtin_cd(args));
         }
 
         int saved_stdout = dup(STDOUT_FILENO);
