@@ -60,6 +60,7 @@ int builtin_exit(char **args) {
 }
 
 int builtin_pwd(char **args) {
+    (void)args;
     char cwd[1024];
     if (getcwd(cwd, sizeof(cwd)) != NULL) {
         printf("%s\n", cwd);
@@ -90,6 +91,7 @@ int builtin_echo(char **args) {
 }
 
 int builtin_help(char **args) {
+    (void)args;
     puts("| Команда | Назначение |");
     puts("|---------|-----------|");
     puts("| `cd [каталог]` | смена текущего каталога |");
@@ -168,11 +170,7 @@ int builtin_fg(char **args) {
     int job_id = job->id;
     pid_t pgid = job->pgid;
     pid_t shell_pgid = getpgrp();
-
-    if (tcsetpgrp(STDIN_FILENO, pgid) < 0) {
-        fprintf(stderr, "tcsetpgrp\n");
-        return 1;
-    }
+    int has_tty = isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == shell_pgid);
 
     if (job->state == JOB_STOPPED) {
         if (kill(-job->pgid, SIGCONT) < 0) {
@@ -185,6 +183,13 @@ int builtin_fg(char **args) {
 
     job->state = JOB_RUNNING;
     update_job_pointers();
+
+    if (has_tty) {
+        if (tcsetpgrp(STDIN_FILENO, pgid) < 0) {
+            fprintf(stderr, "tcsetpgrp\n");
+            return 1;
+        }
+    }
 
     int stopped = 0;
     while (1) {
@@ -216,8 +221,10 @@ int builtin_fg(char **args) {
         }
     }
 
-    if (tcsetpgrp(STDIN_FILENO, shell_pgid) < 0) {
-        fprintf(stderr, "mysh: fg: failed to regain terminal control\n");
+    if (has_tty) {
+        if (tcsetpgrp(STDIN_FILENO, shell_pgid) < 0) {
+            fprintf(stderr, "mysh: fg: failed to regain terminal control\n");
+        }
     }
 
     Job *cur = find_job_by_id(job_id);
@@ -247,15 +254,13 @@ int builtin_bg(char **args) {
         return 1;
     }
 
-    JobState old_state = job->state;
-    set_procs_running(job);
-    job->state = JOB_RUNNING;
-
     if (kill(-job->pgid, SIGCONT) < 0) {
         fprintf(stderr, "mysh: bg: kill\n");
-        job->state = old_state;
         return 1;
     }
+
+    set_procs_running(job);
+    job->state = JOB_RUNNING;
 
     printf("[%d]  %s\n", job->id, job->command);
     update_job_pointers();

@@ -39,13 +39,20 @@ typedef struct {
     int size;
 } Jobs;
 
-static Jobs job_table;
-static int next_job_id = 1;
-static Job *current_job = NULL;
-static Job *previous_job = NULL;
+extern Jobs job_table;
+extern int next_job_id;
+extern Job *current_job;
+extern Job *previous_job;
+
+JobState calc_job_state(Job *j);
+ProcNode *make_proc_node(pid_t pid);
+ProcNode *make_proc_list(pid_t pids[], int len);
+void free_proc_list(ProcNode *proc);
+Job *make_job(int id, pid_t pgid, pid_t pids[], int len, const char *command);
+void free_job(Job *j);
 
 void init_jobs(void);
-int add_job(pid_t pgid, char *command, pid_t pids[], int len);
+int add_job(pid_t pgid, const char *command, pid_t pids[], int len);
 void remove_job_by_id(int id);
 Job *find_job_by_id(int id);
 Job *find_job_by_spec(char *spec);

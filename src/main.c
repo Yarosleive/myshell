@@ -131,6 +131,9 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
     if (len > 0 && cmd_line_copy[len - 1] == '\n') {
         cmd_line_copy[len - 1] = '\0';
     }
+
+    update_jobs();
+
     if (cmd_line_copy[0] == '\0' || cmd_line_copy[0] == '#') {
         free(cmd_line_copy);
         return 0;

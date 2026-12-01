@@ -59,7 +59,7 @@ void free_proc_list(ProcNode *proc) {
     }
 }
 
-Job *make_job(int id, pid_t pgid, pid_t pids[], int len, char *command) {
+Job *make_job(int id, pid_t pgid, pid_t pids[], int len, const char *command) {
     Job *new = malloc(sizeof(Job));
     new->id = id;
     new->pgid = pgid;
@@ -92,7 +92,7 @@ void init_jobs() {
 }
 
 // добавляем задание в таблицу
-int add_job(pid_t pgid, char *command, pid_t pids[], int len) {
+int add_job(pid_t pgid, const char *command, pid_t pids[], int len) {
     int id = next_job_id++;
 
     Job *new = make_job(id, pgid, pids, len, command);
