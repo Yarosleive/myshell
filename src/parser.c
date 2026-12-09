@@ -105,6 +105,8 @@ OpType define_op_type(Token token) {
             return OP_SEMICOLON;
         case TOKEN_PIPE:
             return OP_PIPE;
+        case TOKEN_PIPE_ERR:
+            return OP_PIPE_ERR;
         case TOKEN_AMPERSAND:
             return OP_AMPERSAND;
         default:
@@ -122,6 +124,12 @@ RedirOp define_redir_op(Token token) {
             return REDIR_GREATER;
         case TOKEN_GG:
             return REDIR_GG;
+        case TOKEN_AMPERSAND_GREATER:
+            return REDIR_AMPERSAND_GREATER;
+        case TOKEN_LESS_GREATER:
+            return REDIR_LESS_GREATER;
+        case TOKEN_AMPERSAND_GG:
+            return REDIR_AMPERSAND_GG;
         default:
             fprintf(stderr, "Parser: Unknown redir\n");
             exit(1);
@@ -198,7 +206,7 @@ ExprNode  *parse_pipeline(Parser *parser) {
         free_ast(left);
         return NULL;
     }
-    while (p_match(parser, TOKEN_PIPE)) {
+    while (p_match(parser, TOKEN_PIPE) || p_match(parser, TOKEN_PIPE_ERR)) {
         OpType op = define_op_type(p_previous(parser));
         ExprNode *right = parse_command(parser);
         if (right == NULL || parser->has_error) {
@@ -251,13 +259,15 @@ ExprNode  *parse_subshell(Parser *parser) {
     return subshell;
 }
 
-// redirection = ( "<" | ">" | ">>" ) , word ;
+// redirection = ( "<" | ">" | ">>" | "&>" | "&<" | "<>") , word ;
 // перенаправления сохраняются в виде однонаправленного списка
 ExprNode  *parse_redirection(Parser *parser) {
     if (parser->has_error) {
         return NULL;
     }
-    if (p_match(parser, TOKEN_LESS) || p_match(parser, TOKEN_GREATER) || p_match(parser, TOKEN_GG)) {
+    if (p_match(parser, TOKEN_LESS) || p_match(parser, TOKEN_GREATER) ||
+        p_match(parser, TOKEN_GG) || p_match(parser, TOKEN_LESS_GREATER) ||
+        p_match(parser, TOKEN_AMPERSAND_GREATER) || p_match(parser, TOKEN_AMPERSAND_GG)) {
         RedirOp op = define_redir_op(p_previous(parser));
         if (!p_check(parser, TOKEN_WORD)) {
             parser_error(parser, "expected filename after redirection");
@@ -305,8 +315,12 @@ ExprNode  *parse_simple(Parser *parser) {
         last_redir = last_redir->redir.next;
     }
     while (p_check(parser, TOKEN_WORD) || p_check(parser, TOKEN_LESS) ||
-            p_check(parser, TOKEN_GREATER) || p_check(parser, TOKEN_GG)) {
-        if (p_check(parser, TOKEN_LESS) || p_check(parser, TOKEN_GREATER) || p_check(parser, TOKEN_GG)) {
+            p_check(parser, TOKEN_GREATER) || p_check(parser, TOKEN_GG) ||
+            p_check(parser, TOKEN_LESS_GREATER) || p_check(parser, TOKEN_AMPERSAND_GREATER) ||
+            p_check(parser, TOKEN_AMPERSAND_GG)) {
+        if (p_check(parser, TOKEN_LESS) || p_check(parser, TOKEN_GREATER) ||
+            p_check(parser, TOKEN_GG) || p_check(parser, TOKEN_LESS_GREATER) ||
+            p_check(parser, TOKEN_AMPERSAND_GREATER) || p_check(parser, TOKEN_AMPERSAND_GG)) {
             ExprNode *redir = parse_redirection(parser);
 
             if (parser->has_error) {

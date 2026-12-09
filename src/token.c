@@ -21,6 +21,8 @@ char *token_type_name(TokenType type) {
             return "word";
         case TOKEN_PIPE:
             return "| - token pipe";
+        case TOKEN_PIPE_ERR:
+            return "|& - token pipe with stderr";
         case TOKEN_AMPERSAND:
             return "& - token ampersand";
         case TOKEN_SEMICOLON:
@@ -39,8 +41,15 @@ char *token_type_name(TokenType type) {
             return "> - token greater";
         case TOKEN_GG:
             return ">> - token gg";
+        case TOKEN_AMPERSAND_GREATER:
+            return "&> - token ampersand greater";
+        case TOKEN_LESS_GREATER:
+            return "<> - token less greater";
+        case TOKEN_AMPERSAND_GG:
+            return "<> - token ampersand gg";
         case TOKEN_EOF:
             return "eof token";
+        
         default:
             return "unknown token";
     }

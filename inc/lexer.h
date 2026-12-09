@@ -22,3 +22,5 @@ char peek(Lexer *lexer, int offset);
 void advance(Lexer *lexer, int count);
 int match(Lexer *lexer, char expected);
 int at_end(Lexer *lexer);
+
+void print_tokens(const Tokenlist *tokens);

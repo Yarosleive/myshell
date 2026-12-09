@@ -6,7 +6,10 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <errno.h>
+
+extern int is_interactive;
 
 Builtin builtins[] = {
     {"cd", builtin_cd},
@@ -19,6 +22,8 @@ Builtin builtins[] = {
     {"bg", builtin_bg},
     {"kill", builtin_kill},
     {"wait", builtin_wait},
+    {"umask", builtin_umask},
+    {"disown", builtin_disown},
     {NULL, NULL}
 };
 
@@ -90,6 +95,60 @@ int builtin_echo(char **args) {
     return 0;
 }
 
+// Выводим или устанавливаем маску создания файлов
+int builtin_umask(char **args) {
+    if (args[1] == NULL) {
+        mode_t mask = umask(0);
+        umask(mask);
+        printf("%04o\n", (unsigned int)mask);
+        return 0;
+    }
+
+    if (args[2] != NULL || args[1][0] == '\0' || args[1][0] == '-') {
+        fprintf(stderr, "umask: invalid mask: %s\n", args[1]);
+        return 1;
+    }
+
+    unsigned int mask = 0;
+    for (const char *digit = args[1]; *digit != '\0'; ++digit) {
+        if (*digit < '0' || *digit > '7') {
+            fprintf(stderr, "umask: invalid mask: %s\n", args[1]);
+            return 1;
+        }
+        mask = mask * 8 + (unsigned int)(*digit - '0');
+        if (mask > 0777) {
+            fprintf(stderr, "umask: invalid mask: %s\n", args[1]);
+            return 1;
+        }
+    }
+
+    umask((mode_t)mask);
+    return 0;
+}
+
+// Удаляем задание из таблицы и отслеживаем его процессы через waitpid
+int builtin_disown(char **args) {
+    if (args[2] != NULL) {
+        fprintf(stderr, "disown: too many arguments\n");
+        return 1;
+    }
+
+    update_jobs();
+    Job *job = args[1] == NULL ? get_cur_job() : find_job_by_spec(args[1]);
+    if (job == NULL) {
+        fprintf(stderr, "disown: no such job\n");
+        return 1;
+    }
+
+    int job_id = job->id;
+    if (disown_job_processes(job) != 0) {
+        fprintf(stderr, "disown: unable to track job processes\n");
+        return 1;
+    }
+    remove_job_by_id(job_id);
+    return 0;
+}
+
 int builtin_help(char **args) {
     (void)args;
     puts("| Команда | Назначение |");
@@ -102,6 +161,8 @@ int builtin_help(char **args) {
     puts("| `jobs` | список заданий |");
     puts("| `fg [%n]` | перевод задания на передний план |");
     puts("| `bg [%n]` | продолжение остановленного задания в фоне |");
+    puts("| `disown [%n]` | удаление задания из таблицы заданий |");
+    puts("| `umask [маска]` | просмотр или установка маски прав файлов |");
     puts("| `kill` | отправка сигнала процессу или заданию |");
     puts("| `wait [pid|%n]` | ожидание завершения заданий |");
     return 1;
@@ -161,6 +222,11 @@ void set_proc_state_by_pid(pid_t pid, ProcState st) {
 Доставем задание из таблицы, отправляем SICCONT,
 передаём терминал, ждём конца, проверяем EXITSTATUS, обновляем таблицу */
 int builtin_fg(char **args) {
+    if (!is_interactive) {
+        fprintf(stderr, "fg: job control is disabled in non-interactive mode\n");
+        return 1;
+    }
+
     Job *job = find_job_by_spec(args[1]);
     if (job == NULL) {
         fprintf(stderr, "no such job\n");
@@ -243,6 +309,11 @@ int builtin_fg(char **args) {
 
 /*Ищем задание в таблицу, отправляем SICCONT, обновляем таблицу*/
 int builtin_bg(char **args) {
+    if (!is_interactive) {
+        fprintf(stderr, "bg: job control is disabled in non-interactive mode\n");
+        return 1;
+    }
+
     Job *job = find_job_by_spec(args[1]);
     if (job == NULL) {
         fprintf(stderr, "mysh: bg: no such job\n");
@@ -349,9 +420,18 @@ int builtin_kill(char **args) {
                 continue;
             }
 
-            if (kill(-job->pgid, sig) < 0) {
-                fprintf(stderr, "kill\n");
-                status = 1;
+            if (is_interactive) {
+                if (kill(-job->pgid, sig) < 0) {
+                    fprintf(stderr, "kill\n");
+                    status = 1;
+                }
+            } else {
+                for (ProcNode *proc = job->proc_list; proc != NULL; proc = proc->next) {
+                    if (proc->state != PROC_DONE && kill(proc->pid, sig) < 0 && errno != ESRCH) {
+                        fprintf(stderr, "kill\n");
+                        status = 1;
+                    }
+                }
             }
         } else {
             pid_t pid = (pid_t)atoi(target);

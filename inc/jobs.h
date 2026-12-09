@@ -39,10 +39,16 @@ typedef struct {
     int size;
 } Jobs;
 
+typedef struct DisownedProc {
+    pid_t pid;
+    struct DisownedProc *next;
+} DisownedProc;
+
 extern Jobs job_table;
 extern int next_job_id;
 extern Job *current_job;
 extern Job *previous_job;
+extern DisownedProc *disowned_procs;
 
 JobState calc_job_state(Job *j);
 ProcNode *make_proc_node(pid_t pid);
@@ -62,3 +68,6 @@ Job *get_job_by_ind(int index);
 void update_jobs(void);
 int has_active_jobs(void);
 void update_job_pointers(void);
+int disown_job_processes(Job *job);
+
+void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count, ProcState *proc_states);

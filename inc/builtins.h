@@ -18,6 +18,8 @@ int builtin_fg(char **args);
 int builtin_bg(char **args);
 int builtin_kill(char **args);
 int builtin_wait(char **args);
+int builtin_umask(char **args);
+int builtin_disown(char **args);
 
 extern Builtin builtins[];
 

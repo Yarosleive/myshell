@@ -16,13 +16,17 @@ typedef enum {
     OP_AND_IF,
     OP_SEMICOLON,
     OP_PIPE,
+    OP_PIPE_ERR,
     OP_AMPERSAND
 } OpType;
 
 typedef enum {
     REDIR_LESS,
     REDIR_GREATER,
-    REDIR_GG
+    REDIR_GG,
+    REDIR_LESS_GREATER,
+    REDIR_AMPERSAND_GREATER,
+    REDIR_AMPERSAND_GG
 } RedirOp;
 
 typedef struct ExprNode {
@@ -57,4 +61,7 @@ typedef struct ExprNode {
     };
 } ExprNode;
 
+const char *binary_op_name(OpType op);
+const char *redir_op_name(RedirOp op);
+void print_ast(ExprNode *node, int indent);
 void free_ast(ExprNode  *node);

@@ -8,6 +8,7 @@ typedef enum {
 
     // Operators
     TOKEN_PIPE, // |
+    TOKEN_PIPE_ERR, // |&
     TOKEN_AMPERSAND, // &
     TOKEN_SEMICOLON, // ;
     TOKEN_AND_IF, // &&
@@ -17,6 +18,9 @@ typedef enum {
     TOKEN_LESS, // <
     TOKEN_GREATER, // >
     TOKEN_GG, // >>
+    TOKEN_AMPERSAND_GREATER, // &>
+    TOKEN_AMPERSAND_GG, // &>>
+    TOKEN_LESS_GREATER, // <>
 
     TOKEN_EOF // end of file
 } TokenType;

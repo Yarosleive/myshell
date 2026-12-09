@@ -83,12 +83,90 @@ void free_job(Job *j) {
 
 // инициализируем таблицу
 void init_jobs() {
+    DisownedProc *disowned = disowned_procs;
+    while (disowned != NULL) {
+        DisownedProc *next = disowned->next;
+        free(disowned);
+        disowned = next;
+    }
+    disowned_procs = NULL;
     job_table.head = NULL;
     job_table.tail = NULL;
     job_table.size = 0;
     next_job_id = 1;
     current_job = NULL;
     previous_job = NULL;
+}
+
+// Сохраняем pid процессов отделяемого задания для последующего waitpid
+int disown_job_processes(Job *job) {
+    if (job == NULL) {
+        return -1;
+    }
+
+    DisownedProc *new_procs = NULL;
+    for (ProcNode *proc = job->proc_list; proc != NULL; proc = proc->next) {
+        if (proc->state == PROC_DONE) {
+            continue;
+        }
+
+        DisownedProc *new_proc = malloc(sizeof(DisownedProc));
+        if (new_proc == NULL) {
+            perror("malloc");
+            while (new_procs != NULL) {
+                DisownedProc *next = new_procs->next;
+                free(new_procs);
+                new_procs = next;
+            }
+            return -1;
+        }
+        new_proc->pid = proc->pid;
+        new_proc->next = new_procs;
+        new_procs = new_proc;
+    }
+
+    if (new_procs != NULL) {
+        if (disowned_procs == NULL) {
+            disowned_procs = new_procs;
+        } else {
+            DisownedProc *tail = disowned_procs;
+
+            while (tail->next != NULL) {
+                tail = tail->next;
+            }
+
+            tail->next = new_procs;
+        }
+    }
+    return 0;
+}
+
+// Забираем завершившиеся процессы отделённых заданий
+void update_disowned_processes(void) {
+    DisownedProc *prev = NULL;
+    DisownedProc *cur = disowned_procs;
+
+    while (cur != NULL) {
+        int status;
+        pid_t pid;
+        do {
+            pid = waitpid(cur->pid, &status, WNOHANG);
+        } while (pid < 0 && errno == EINTR);
+
+        if ((pid > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) || (pid < 0 && errno == ECHILD)) {
+            DisownedProc *next = cur->next;
+            if (prev == NULL) {
+                disowned_procs = next;
+            } else {
+                prev->next = next;
+            }
+            free(cur);
+            cur = next;
+        } else {
+            prev = cur;
+            cur = cur->next;
+        }
+    }
 }
 
 // добавляем задание в таблицу
@@ -265,6 +343,7 @@ void update_jobs(void) {
         cur = next;
     }
 
+    update_disowned_processes();
     update_job_pointers();
 }
 
@@ -277,4 +356,23 @@ int has_active_jobs(void) {
         cur = cur->next;
     }
     return 0;
+}
+
+void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count, ProcState *proc_states) {
+    int job_id = add_job(pgid, cmd_line, pids, count);
+    Job *job = find_job_by_id(job_id);
+    if (job != NULL) {
+        if (proc_states != NULL && count > 0) {
+            ProcNode *cur = job->proc_list;
+            int idx = 0;
+            while (cur != NULL && idx < count) {
+                cur->state = proc_states[idx];
+                cur = cur->next;
+                idx++;
+            }
+        }
+        job->state = JOB_STOPPED;
+        update_job_pointers();
+        printf("\n[%d]+  Stopped\t\t%s\n", job->id, job->command);
+    }
 }

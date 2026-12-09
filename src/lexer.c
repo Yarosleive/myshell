@@ -209,16 +209,25 @@ Token read_operator(Lexer *lexer) {
 
     switch (token.value[0]) {
         case '|':
-            if (token.length == 1)
+            if (token.length == 1) {
                 token.type = TOKEN_PIPE;
-            else
+            } else if (token.length == 2 && token.value[1] == '&') {
+                token.type = TOKEN_PIPE_ERR;
+            } else {
                 token.type = TOKEN_OR_IF;
+            }
             break;
         case '&':
             if (token.length == 1)
                 token.type = TOKEN_AMPERSAND;
-            else
+            else if (token.length == 3 && strncmp(token.value, "&>>", 3) == 0) {
+                token.type = TOKEN_AMPERSAND_GG;
+            }
+            else if (token.value[1] == '>') {
+                token.type = TOKEN_AMPERSAND_GREATER;
+            } else {
                 token.type = TOKEN_AND_IF;
+            }
             break;
         case '>':
             if (token.length == 1)
@@ -227,7 +236,10 @@ Token read_operator(Lexer *lexer) {
                 token.type = TOKEN_GG;
             break;
         case '<':
-            token.type = TOKEN_LESS;
+            if (token.length == 1)
+                token.type = TOKEN_LESS;
+            else
+                token.type = TOKEN_LESS_GREATER;
             break;
         case ';':
             token.type = TOKEN_SEMICOLON;
@@ -274,5 +286,19 @@ void lexer_error(Lexer *lexer, const char *msg) {
     if (!lexer->has_error) {
         fprintf(stderr, "my_shell: syntax error: %s\n", msg);
         lexer->has_error = 1;
+    }
+}
+
+void print_tokens(const Tokenlist *tokens) {
+    for (int i = 0; i < tokens->len; i++) {
+        const Token *token = &tokens->data[i];
+
+        printf(
+            "[%d] %-12s value='%s' length=%d\n",
+            i,
+            token_type_name(token->type),
+            token->value ? token->value : "",
+            token->length
+        );
     }
 }
