@@ -37,15 +37,29 @@ void set_signals_on_default(void) {
 }
 
 int take_terminal_control(pid_t pgid) {
-    return isatty(STDIN_FILENO) && tcsetpgrp(STDIN_FILENO, pgid) == 0;
+    if (!isatty(STDIN_FILENO)) {
+        return 0;
+    }
+
+    struct sigaction old_action;
+    struct sigaction ignore_action = {0};
+    ignore_action.sa_handler = SIG_IGN;
+    sigemptyset(&ignore_action.sa_mask);
+    if (sigaction(SIGTTOU, &ignore_action, &old_action) < 0) {
+        return 0;
+    }
+
+    int result = tcsetpgrp(STDIN_FILENO, pgid) == 0;
+    sigaction(SIGTTOU, &old_action, NULL);
+    return result;
 }
 
-/* Игнорим SIGTTOU, передаем терминал, возвращаем
-*/
-static void child_take_terminal_control(pid_t pgid, int has_tty) {
+// Игнорим SIGTTOU, передаем терминал, возвращаем
+void child_take_terminal_control(pid_t pgid, int has_tty) {
     if (!has_tty) {
         return;
     }
+    
     if (signal(SIGTTOU, SIG_IGN) == 0) {
         tcsetpgrp(STDIN_FILENO, pgid);
         signal(SIGTTOU, SIG_DFL);
@@ -469,7 +483,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
         pid_t waited;
         do {
             waited = waitpid(pids[i], &status, WUNTRACED);
-        } while (waited < 0 && errno == EINTR);
+        } while (waited < 0 && errno == EINTR);  // остановились - пофиг, нам надо закончиться
 
         if (waited < 0) {
             if (errno != ECHILD) {
@@ -630,7 +644,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     pid_t w;
     do {
         w = waitpid(pid, &status, WUNTRACED);
-    } while (w < 0 && errno == EINTR);
+    } while (w < 0 && errno == EINTR); // остановились - пофиг, нам надо закончиться
 
     restore_terminal_control(had_tty);
 
@@ -703,7 +717,7 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
     pid_t w;
     do {
         w = waitpid(pid, &status, WUNTRACED);
-    } while (w < 0 && errno == EINTR);
+    } while (w < 0 && errno == EINTR);  // остановились - пофиг, нам надо закончиться
 
     restore_terminal_control(had_tty);
 

@@ -1,46 +1,147 @@
-# Copy these commands into a running interactive mysh.
-# Run from the project root so output files are written under tests/.
+# Copy and paste this ASCII-only file into an interactive mysh.
+# Run mysh from the project root. Every test has a short expected-result note.
 
+# Test: show the current directory and run a simple builtin.
+# Expected: the directory path, then the greeting.
 pwd
-echo "Checking commands and quoting"
-printf '<%s>\n' 'two words' a\ b
+echo "hello from mysh"
 
-# Conditions, command lists, and a pipeline
-false && echo "ERROR: this command should not run"
-false || echo "OR branch ran"
-printf 'one\ntwo\nthree\n' |
-wc -l
+# Test: quotes keep spaces inside one argument; backslash escapes a space.
+# Expected: <two words> and <three words> on separate lines.
+printf '<%s>\n' 'two words' three\ words
 
-# A subshell must not change the parent shell directory
+# Test: an empty quoted word is still passed to the command.
+# Expected: empty argument: <>
+printf 'empty argument: <%s>\n' ''
+
+# Test: quoted and unquoted fragments concatenate into one word.
+# Expected: <before middle after>
+printf '<%s>\n' before" middle "after
+
+# Test: a hash inside quotes is literal, while a trailing comment is ignored.
+# Expected: hash # is literal
+ echo "hash # is literal" # this comment is ignored
+
+# Test: a successful left side of || skips its right side.
+# Expected: only the success message appears; the ERROR line is skipped.
+true || echo "ERROR: the right side of || ran"
+echo "OR short-circuit check finished"
+
+# Test: && runs its right side only after success.
+# Expected: success branch appears; the ERROR line is skipped.
+false && echo "ERROR: the right side of && ran"
+true && echo "AND short-circuit works"
+
+# Test: && and || have equal precedence and are evaluated left to right.
+# Expected: left-to-right result
+false || true && echo "left-to-right result"
+
+# Test: semicolon executes commands in sequence.
+# Expected: first, then second.
+echo first; echo second
+
+# Test: ordinary pipelines pass output through every stage.
+# Expected: wc prints 3.
+printf 'one\ntwo\nthree\n' | cat | wc -l
+
+# Test: a two-stage pipeline preserves data even without a final newline.
+# Expected: first and last appear on separate lines, with no extra final newline.
+printf 'first\nlast' | cat
+
+# Test: a longer pipeline passes and transforms data through every stage.
+# Expected: APPLE and PEAR appear in that order.
+printf 'pear\napple\nplum\n' | cat | sort | head -n 2 | tr a-z A-Z
+
+# Test: the pipeline remains usable when an early reader closes its input.
+# Expected: wc prints 5 and the shell returns to the prompt.
+yes x | head -n 5 | wc -l
+
+# Test: an explicit stdout redirection sends data to a file instead of the pipe.
+# Expected: cat on the pipeline prints nothing; the next cat prints saved.
+printf 'saved\n' > tests/manual_pipe_output.txt | cat
+cat < tests/manual_pipe_output.txt
+
+# Test: a pipeline's final command status controls && and ||.
+# Expected: pipeline-ok appears; wrong is skipped.
+true | true && echo pipeline-ok; false | true || echo wrong
+
+# Test: |& sends stderr from the left command through the pipe too.
+# Expected: both stdout-line and stderr-line appear.
+sh -c 'echo stdout-line; echo stderr-line >&2' |& cat
+
+# Test: with > before |&, both producer streams follow the explicit redirection.
+# Expected: cat prints both lines from the file.
+sh -c 'echo pipe-out; echo pipe-err >&2' > tests/manual_pipe_order.txt |& cat
+cat < tests/manual_pipe_order.txt
+
+# Test: a subshell's cd does not change the parent shell directory.
+# Expected: /tmp appears between two identical current-directory paths.
 pwd
-(
-cd /tmp
-pwd
-)
+(cd /tmp; pwd)
 pwd
 
-# Pipe stdout and stderr together
-sh -c 'echo stdout; echo stderr >&2' |& cat
+# Test: cd without an argument uses HOME inside the subshell only.
+# Expected: HOME is printed, then the original directory remains unchanged.
+(cd; pwd)
+pwd
 
-# > creates or truncates, >> appends, and < reads a file
-echo "first line" > tests/manual_redirect.txt
-echo "second line" >> tests/manual_redirect.txt
+# Test: a backslash followed by newline joins two physical input lines.
+# Expected: joined continuation
+echo joined \
+continuation
+
+# Test: a redirection may appear before the command name.
+# Expected: prefix-redirection is printed once by cat.
+> tests/manual_prefix.txt echo prefix-redirection
+cat < tests/manual_prefix.txt
+
+# Test: > truncates/creates, >> appends, and < reads the resulting file.
+# Expected: first-line and second-line appear in that order.
+echo first-line > tests/manual_redirect.txt
+echo second-line >> tests/manual_redirect.txt
 cat < tests/manual_redirect.txt
 
-# &> writes both output streams to one file
-sh -c 'echo stdout; echo stderr >&2' &> tests/manual_both.txt
-cat tests/manual_both.txt
+# Test: &> sends stdout and stderr to the same file.
+# Expected: both lines appear when cat reads the file.
+sh -c 'echo combined-out; echo combined-err >&2' &> tests/manual_both.txt
+cat < tests/manual_both.txt
 
-# &>> appends both output streams to one file
-sh -c 'echo more-stdout; echo more-stderr >&2' &>> tests/manual_both.txt
-cat tests/manual_both.txt
+# Test: &>> appends stdout and stderr to the existing file.
+# Expected: the new pair appears after the previous pair.
+sh -c 'echo appended-out; echo appended-err >&2' &>> tests/manual_both.txt
+cat < tests/manual_both.txt
 
-# Change umask only inside a subshell
-(umask 000; echo "umask check" > tests/manual_umask.txt)
+# Test: builtin redirection is temporary and restores shell stdout afterward.
+# Expected: the recovery message appears in the terminal; redirected text appears below.
+echo redirected-builtin > tests/manual_builtin.txt
+echo stdout-restored-after-builtin
+cat < tests/manual_builtin.txt
+
+# Test: umask without an argument prints four octal digits.
+# Expected: a value such as 0022.
+umask
+
+# Test: changing umask in a subshell does not change the parent shell's mask.
+# Expected: the file is created; the following umask value is unchanged.
+(umask 000; echo umask-check > tests/manual_umask.txt)
 ls -l tests/manual_umask.txt
+umask
 
-# Start a background job and wait for it
-sleep 0.1 &
+# Test: | handles an early-closing reader without hanging.
+# Expected: one line containing y, then the shell returns to the prompt.
+yes | head -n 1
+
+# Test: a missing external command does not stop the interactive shell.
+# Expected: a diagnostic, followed by the recovery message.
+manual_command_that_does_not_exist
+echo shell-continued-after-command-error
+
+# Test: jobs lists a running background task; kill and wait clean it up.
+# Expected: jobs shows Running, kill stops it, and wait returns to the prompt.
+sleep 5 &
+jobs
+kill -TERM %+
 wait
 
-echo "Interactive commands finished"
+# End marker for the whole interactive test batch.
+echo all-manual-tests-finished

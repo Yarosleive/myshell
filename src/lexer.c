@@ -299,16 +299,14 @@ void lexer_error(Lexer *lexer, const char *msg) {
     }
 }
 
+// вывод токенов
 void print_tokens(const Tokenlist *tokens) {
     for (int i = 0; i < tokens->len; i++) {
         const Token *token = &tokens->data[i];
 
         printf(
             "[%d] %-12s value='%s' length=%d\n",
-            i,
-            token_type_name(token->type),
-            token->value ? token->value : "",
-            token->length
+            i, token_type_name(token->type), token->value ? token->value : "", token->length
         );
     }
 }

@@ -77,12 +77,55 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(result.stdout, "fallback\nand works\n")
 
     def test_pipeline_runs_all_stages_and_returns_last_status(self):
+        """Проверяет передачу данных через несколько стадий и статус последней."""
         result = self.run_shell("printf 'a\\nb\\n' | cat | wc -l")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.strip(), "2")
 
         failed_last_stage = self.run_shell("true | false")
         self.assertEqual(failed_last_stage.returncode, 1)
+
+    def test_two_stage_pipeline_preserves_data_without_final_newline(self):
+        """Проверяет простой конвейер из двух команд и данные без финального LF."""
+        result = self.run_shell("printf 'first\\nlast' | cat")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "first\nlast")
+
+    def test_long_pipeline_passes_data_through_each_stage(self):
+        """Проверяет длинный конвейер, где каждая команда преобразует поток."""
+        result = self.run_shell(
+            "printf 'pear\\napple\\nplum\\n' | cat | sort | head -n 2 | tr a-z A-Z"
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "APPLE\nPEAR\n")
+
+    def test_pipeline_handles_early_reader_exit(self):
+        """Проверяет, что раннее завершение head не оставляет конвейер висеть."""
+        result = self.run_shell("yes x | head -n 5 | wc -l")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "5")
+
+    def test_pipeline_redirection_overrides_pipe_for_command_stdout(self):
+        """Проверяет порядок: собственный stdout команды уходит в файл, а не в pipe."""
+        result = self.run_shell(
+            "printf 'saved\\n' > own-output.txt | cat; cat < own-output.txt"
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "saved\n")
+        self.assertEqual((self.cwd / "own-output.txt").read_text(), "saved\n")
+
+    def test_pipeline_status_can_control_and_or_list(self):
+        """Проверяет использование статуса последней стадии в && и ||."""
+        result = self.run_shell(
+            "true | true && echo pipeline-ok; false | true || echo wrong"
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "pipeline-ok\n")
 
     def test_pipe_stderr(self):
         result = self.run_shell("sh -c 'echo out; echo err >&2' |& cat")

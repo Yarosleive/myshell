@@ -1,0 +1,48 @@
+# Run this file through the shell's stdin: ./main < tests/stdin_commands.txt
+
+# Test: commands from stdin run without an interactive prompt.
+echo stdin-test-started
+
+# Test: ordinary quoting and escaped whitespace work in script input.
+# Expected: <two words> and <three words>.
+printf '<%s>\n' 'two words' three\ words
+
+# Test: a line ending in && continues with the next physical line.
+# Expected: the false branch is skipped and the true branch runs.
+false &&
+echo ERROR-should-not-appear
+true &&
+echo multiline-and-works
+
+# Test: a pipeline may continue after | on the next line.
+# Expected: wc prints 2.
+printf 'alpha\nbeta\n' |
+wc -l
+
+# Test: an open quote continues across input lines and preserves the newline.
+# Expected: the argument spans two output lines.
+printf '<%s>\n' 'line-one
+line-two'
+
+# Test: a multiline subshell runs in a child and its redirection applies to the group.
+# Expected: the saved file contains the message and current directory.
+(
+echo inside-subshell
+pwd
+) > tests/stdin_subshell.txt
+cat < tests/stdin_subshell.txt
+
+# Test: &> captures stdout and stderr in one file in noninteractive mode.
+# Expected: both lines are printed by cat.
+sh -c 'echo stdout; echo stderr >&2' &> tests/stdin_both.txt
+cat < tests/stdin_both.txt
+
+# Test: <> opens the file for reading without truncating it.
+# This safe command writes its output to stderr, avoiding a self-copy loop.
+# Expected: input-file-content appears on stderr and the file stays unchanged.
+printf 'input-file-content\n' > tests/stdin_rw.txt
+sh -c 'cat >&2' <> tests/stdin_rw.txt
+cat < tests/stdin_rw.txt
+
+# End with a successful status so the script exits with code 0.
+echo stdin-test-finished

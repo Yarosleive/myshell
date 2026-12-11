@@ -156,7 +156,7 @@ ExprNode *parse(Parser *parser) {
 сначала обрабатываем левое поддерево, потом определяем тип операции,
 потом читаем правое поддерево*/
 ExprNode *parse_list(Parser *parser) {
-    ExprNode *left = parse_and_or(parser);
+    ExprNode *left = parse_and_or(parser); // сразу же парсим левое поддерево
     if (parser->has_error) {
         free_ast(left);
         return NULL;
@@ -172,7 +172,7 @@ ExprNode *parse_list(Parser *parser) {
                 return NULL;
             }
         }
-        left = make_binary(NODE_LIST, left, right, op);
+        left = make_binary(NODE_LIST, left, right, op); // собираем 
     }
     return left;
 }
@@ -216,7 +216,7 @@ ExprNode  *parse_pipeline(Parser *parser) {
             free_ast(right);
             return NULL;
         }
-        left = make_binary(NODE_PIPELINE, left, right, op);
+        left = make_binary(NODE_PIPELINE, left, right, op); // дерево будет перекошено влево и пусть
     }
     return left;
 }
@@ -311,6 +311,7 @@ ExprNode  *parse_simple(Parser *parser) {
 
     args[len++] = strdup(command.value);
 
+    // цеплять новые перенаправления будем в тот же списов
     while (last_redir != NULL && last_redir->redir.next != NULL) {
         last_redir = last_redir->redir.next;
     }
@@ -318,6 +319,7 @@ ExprNode  *parse_simple(Parser *parser) {
             p_check(parser, TOKEN_GREATER) || p_check(parser, TOKEN_GG) ||
             p_check(parser, TOKEN_LESS_GREATER) || p_check(parser, TOKEN_AMPERSAND_GREATER) ||
             p_check(parser, TOKEN_AMPERSAND_GG)) {
+                
         if (p_check(parser, TOKEN_LESS) || p_check(parser, TOKEN_GREATER) ||
             p_check(parser, TOKEN_GG) || p_check(parser, TOKEN_LESS_GREATER) ||
             p_check(parser, TOKEN_AMPERSAND_GREATER) || p_check(parser, TOKEN_AMPERSAND_GG)) {

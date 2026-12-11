@@ -22,7 +22,9 @@ int is_interactive = 0;
 int shell_last_status = 0;
 pid_t shell_process_pid = 0;
 
+// вывод сообщения
 int write_terminal(const char *text, size_t length) {
+    // пытаемся вывести, пока не выведем всё
     while (length > 0) {
         ssize_t written = write(STDERR_FILENO, text, length);
         if (written < 0) {
@@ -55,10 +57,11 @@ void make_path(char *prompt, size_t cap, int continuation) {
 // перерисовка строки, которую юзер вводит в данный момент
 void redraw_input(const char *prompt, const char *line, size_t length, size_t cursor) {
     write_terminal("\r", 1);
-    write_terminal(prompt, strlen(prompt));
-    write_terminal(line, length);
-    write_terminal("\033[K", 3);
+    write_terminal(prompt, strlen(prompt)); // приглашение 
+    write_terminal(line, length); // строка
+    write_terminal("\033[K", 3); // справа от курсора всё очищаем
 
+    // если курсор не в конце, перемещаем его
     if (cursor < length) {
         char move_left[32];
         int move_len = snprintf(move_left, sizeof(move_left), "\033[%zuD", length - cursor); // D - сдвиг курсора
@@ -157,7 +160,7 @@ int read_interactive_line(char *line, size_t cap, int continuation) {
     return result;
 }
 
-// читаем строку
+// читаем строку, добавляем перенос троки и терминатор
 int read_shell_line(char *line, size_t cap, int continuation) {
     if (!is_interactive) {
         return fgets(line, (int)cap, stdin) == NULL ? 0 : 1;
@@ -177,6 +180,7 @@ int read_shell_line(char *line, size_t cap, int continuation) {
     return 1;
 }
 
+// запуск шелла
 void init_shell() {
     is_interactive = isatty(STDIN_FILENO);
 
@@ -188,11 +192,7 @@ void init_shell() {
         
         tcsetpgrp(STDIN_FILENO, shell_pgid);
 
-        signal(SIGINT, SIG_IGN);
-        signal(SIGQUIT, SIG_IGN);
-        signal(SIGTSTP, SIG_IGN);
-        signal(SIGTTIN, SIG_IGN);
-        signal(SIGTTOU, SIG_IGN);
+        set_signals_on_default();
     }
 }
 
@@ -282,6 +282,7 @@ int continue_line(char *line) {
     if (quote != '\0' || paren_depth > 0) { // не законч строка или скобка не закрытая
         return 1;
     }
+    // обработка незаконченного оператора в конце
     if (last_is_operator && // заканчивается ли команд оператором бещ продолжения
         (strcmp(last_operator, "|") == 0 || strcmp(last_operator, "|&") == 0 ||
          strcmp(last_operator, "||") == 0 || strcmp(last_operator, "&&") == 0 ||
@@ -295,6 +296,7 @@ int continue_line(char *line) {
 
 // удаление обратного слэша в конце строки, если есть продолжение у строки
 int strip_line_continuation(char *line) {
+    // сначала удаляем слэши
     size_t len = strlen(line);
     if (len < 2 || line[len - 1] != '\n') {
         return 0;
@@ -308,6 +310,7 @@ int strip_line_continuation(char *line) {
         return 0;
     }
 
+    // обработка передней части строки до конечныз слэшей
     char quote = '\0';
     for (size_t i = 0; i < slash_start; ++i) {
         char c = line[i];
@@ -318,12 +321,12 @@ int strip_line_continuation(char *line) {
         } else if (quote == '"') {
             if (c == '\\' && i + 1 < slash_start) { // внутри кавычек игнорим спец символы
                 ++i;
-            } else if (c == '"') {
+            } else if (c == '"') { // запоминаем  кавычку
                 quote = '\0';
             }
-        } else if (c == '\'' || c == '"') {
+        } else if (c == '\'' || c == '"') { // запоминаем  кавычку
             quote = c;
-        } else if (c == '\\' && i + 1 < slash_start) {
+        } else if (c == '\\' && i + 1 < slash_start) { // пропускаем специальные символы
             ++i;
         }
     }
@@ -334,6 +337,7 @@ int strip_line_continuation(char *line) {
     return 1;
 }
 
+// запуск строки
 int run_command_line(char *line, int dump_tokens, int dump_ast) {
     char *cmd_line_copy = strdup(line);
     int len = strlen(cmd_line_copy);
@@ -347,7 +351,7 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
         free(cmd_line_copy);
         return 0;
     }
-
+    // лексинг
     Lexer lexer = make_lexer(line);
     Tokenlist tokens = tokenize(&lexer);
 
@@ -363,6 +367,7 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
         return 0;
     }
 
+    // парсинг
     Parser parser = make_parser(&tokens);
     ExprNode *ast = parse(&parser);
 
@@ -383,6 +388,7 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
         return 0;
     }
 
+    // выполнение
     int status = execute(ast, 0, cmd_line_copy);
 
     free_tokenlist(&tokens);
@@ -391,42 +397,50 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
     return status;
 }
 
-// обраюотка команд, переданныз через -с
+// обработка команд, переданных через -с
 int run_command_text(const char *text) {
     char pending[MAX_LINE * 4] = "";
     size_t used = 0;
-    const char *cursor = text;
+    const char *cursor = text; // место, которое ещё не обработано
+
     while (*cursor != '\0') {
-        const char *newline = strchr(cursor, '\n');
+        const char *newline = strchr(cursor, '\n'); // ищем конец строки
         size_t part_len = newline == NULL ? strlen(cursor) : (size_t)(newline - cursor) + 1;
         if (used + part_len >= sizeof(pending)) {
             fprintf(stderr, "mysh: command line is too long\n");
             return 2;
         }
+        // копируем строку в конец пендинга
         memcpy(pending + used, cursor, part_len);
         used += part_len;
         pending[used] = '\0';
         cursor += part_len;
 
-        while (continue_line(pending)) {
-            if (strip_line_continuation(pending)) {
+        while (continue_line(pending)) { // нужно ли продолжать строку
+            if (strip_line_continuation(pending)) { // удаляем слэшы
                 used = strlen(pending);
             }
+            // команда требует продолжения
             if (*cursor == '\0') {
                 run_command_line(pending, 0, 0);
                 return 2;
             }
+
+            // ищем новую строку
             newline = strchr(cursor, '\n');
             part_len = newline == NULL ? strlen(cursor) : (size_t)(newline - cursor) + 1;
             if (used + part_len >= sizeof(pending)) {
                 return 2;
             }
+
+            // добавляем строку в пендинг
             memcpy(pending + used, cursor, part_len);
             used += part_len;
             pending[used] = '\0';
             cursor += part_len;
         }
 
+        // исполняем команду
         int status = run_command_line(pending, 0, 0);
         if (status == 2) {
             return 2;
@@ -435,6 +449,8 @@ int run_command_text(const char *text) {
         pending[0] = '\0';
         used = 0;
     }
+
+    // обработка текста без завершающего \n
     if (used != 0) {
         if (continue_line(pending)) {
             run_command_line(pending, 0, 0);
@@ -454,6 +470,7 @@ int main(int argc, char *argv[]) {
     int dump_ast = 0;
     char *cmd_to_run = NULL;
 
+    // обработка аргументов
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--dump-tokens") == 0) {
             dump_tokens = 1;
@@ -470,13 +487,15 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    shell_process_pid = getpid();
+    shell_process_pid = getpid(); // запоминаем пид шелла
+    // интерактивность
     if (cmd_to_run != NULL || dump_tokens || dump_ast) {
         is_interactive = 0;
     } else {
         init_shell();
     }
 
+    // -с мод
     if (cmd_to_run != NULL) {
         if (dump_tokens || dump_ast) {
             return run_command_line(cmd_to_run, dump_tokens, dump_ast);
@@ -484,6 +503,7 @@ int main(int argc, char *argv[]) {
         return run_command_text(cmd_to_run);
     }
 
+    // --dump-tokend, --dump-ast - читаем до еофа
     if (dump_tokens || dump_ast) {
         char full_line[MAX_LINE * 4] = "";
         char buf[MAX_LINE];
@@ -496,7 +516,9 @@ int main(int argc, char *argv[]) {
     char full_line[MAX_LINE * 4];
 
     while (1) {
-        int result = read_shell_line(full_line, sizeof(full_line), 0);
+        int result = read_shell_line(full_line, sizeof(full_line), 0); // читаем строку
+
+        // ввод закончился - закругляемся
         if (result == 0) {
             if (is_interactive) {
                 char *exit_args[] = {"exit", NULL};
@@ -506,23 +528,27 @@ int main(int argc, char *argv[]) {
             }
             return shell_last_status;
         }
+        // ошибка
         if (result < 0) {
             return 1;
         }
 
+        // дочитываем продолжение команды
         while (continue_line(full_line)) {
-            (void)strip_line_continuation(full_line);
+            strip_line_continuation(full_line);
             char next_buf[MAX_LINE];
             result = read_shell_line(next_buf, sizeof(next_buf), 1);
+
             if (result <= 0) {
                 if (!is_interactive) {
-                    (void)run_command_line(full_line, 0, 0);
+                    run_command_line(full_line, 0, 0);
                     return 2;
                 }
                 fprintf(stderr, "mysh: syntax error: incomplete command\n");
                 full_line[0] = '\0';
                 break;
             }
+
             size_t used = strlen(full_line);
             size_t next_len = strlen(next_buf);
             if (used + next_len >= sizeof(full_line)) {
@@ -533,6 +559,7 @@ int main(int argc, char *argv[]) {
             memcpy(full_line + used, next_buf, next_len + 1);
         }
 
+        // выполнение
         if (full_line[0] != '\0') {
             int status = run_command_line(full_line, 0, 0);
             if (status == 2 && !is_interactive) {

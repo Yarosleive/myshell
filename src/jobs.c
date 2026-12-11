@@ -105,6 +105,7 @@ int disown_job_processes(Job *job) {
     }
 
     DisownedProc *new_procs = NULL;
+    // записываем процессы отделяемого задания в список единый
     for (ProcNode *proc = job->proc_list; proc != NULL; proc = proc->next) {
         if (proc->state == PROC_DONE) {
             continue;
@@ -125,6 +126,7 @@ int disown_job_processes(Job *job) {
         new_procs = new_proc;
     }
 
+    // прикрепляем этот список в список открепленных
     if (new_procs != NULL) {
         if (disowned_procs == NULL) {
             disowned_procs = new_procs;
@@ -141,7 +143,8 @@ int disown_job_processes(Job *job) {
     return 0;
 }
 
-// Забираем завершившиеся процессы отделённых заданий
+/* Забираем завершившиеся процессы отделённых заданий
+Дефолтное ожидание заврещения процессов и всё*/
 void update_disowned_processes(void) {
     DisownedProc *prev = NULL;
     DisownedProc *cur = disowned_procs;
@@ -299,6 +302,7 @@ Job *get_job_by_ind(int index) {
 void update_job_proc_list(Job *j) {
     int status;
     ProcNode *proc = j->proc_list;
+    // Ждём процессы задания и обновляем их статус
     while (proc != NULL) {
         if (proc->state == PROC_DONE) {
             proc = proc->next;
@@ -347,6 +351,7 @@ void update_jobs(void) {
     update_job_pointers();
 }
 
+// Есть ли активные задания
 int has_active_jobs(void) {
     Job *cur = job_table.head;
     while (cur != NULL) {
@@ -358,6 +363,7 @@ int has_active_jobs(void) {
     return 0;
 }
 
+// добавляем остановленное задание таблицу
 void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count, ProcState *proc_states) {
     int job_id = add_job(pgid, cmd_line, pids, count);
     Job *job = find_job_by_id(job_id);

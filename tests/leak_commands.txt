@@ -1,0 +1,23 @@
+# Exercise repeated parsing, execution, redirections, and child reaping.
+# This file is used by check_leaks.sh from a temporary working directory.
+
+echo leak-check-start
+
+# Repeated command parsing and argument allocation.
+printf '%s %s\n' alpha beta
+printf '%s %s\n' gamma delta
+
+# Exercise a pipeline and its process cleanup.
+printf 'one\ntwo\n' | wc -l
+
+# Exercise truncating and appending redirections.
+printf 'first\n' > tests/leak-output.txt
+printf 'second\n' >> tests/leak-output.txt
+cat < tests/leak-output.txt
+
+# Exercise combined stdout and stderr redirection.
+sh -c 'echo stdout; echo stderr >&2' &> tests/leak-both.txt
+cat < tests/leak-both.txt
+
+# Leave the shell with a successful status.
+echo leak-check-finished
