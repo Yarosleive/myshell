@@ -166,15 +166,24 @@ Token read_word(Lexer *lexer) {
                 return token;
             }
             part_len = strlen(part);
-        } else if (c == '\\') { // Экранируем /
+        } else if (c == '\\') { // Экранируем следующий символ
             advance(lexer, 1);
-            if (peek(lexer, 0) == '\n') {
-                advance(lexer, 1);
-            }
             c = peek(lexer, 0);
-            if (at_end(lexer) || isspace(c) || is_operator_char(c)) {
+            if (c == '\n') {
+                advance(lexer, 1);
+                continue;
+            }
+            if (at_end(lexer)) {
+                value[len++] = '\\';
                 break;
             }
+            if (len + 2 >= cap) {
+                cap *= 2;
+                value = realloc(value, sizeof(char) * cap);
+            }
+            value[len++] = c;
+            advance(lexer, 1);
+            continue;
         }
         if (len + part_len >= cap) {
             cap *= 2;
@@ -218,28 +227,29 @@ Token read_operator(Lexer *lexer) {
             }
             break;
         case '&':
-            if (token.length == 1)
+            if (token.length == 1) {
                 token.type = TOKEN_AMPERSAND;
-            else if (token.length == 3 && strncmp(token.value, "&>>", 3) == 0) {
+            } else if (token.length == 3 && strncmp(token.value, "&>>", 3) == 0) {
                 token.type = TOKEN_AMPERSAND_GG;
-            }
-            else if (token.value[1] == '>') {
+            } else if (token.value[1] == '>') {
                 token.type = TOKEN_AMPERSAND_GREATER;
             } else {
                 token.type = TOKEN_AND_IF;
             }
             break;
         case '>':
-            if (token.length == 1)
-            token.type = TOKEN_GREATER;
-            else
+            if (token.length == 1) {
+                token.type = TOKEN_GREATER;
+            } else {
                 token.type = TOKEN_GG;
+            }
             break;
         case '<':
-            if (token.length == 1)
+            if (token.length == 1) {
                 token.type = TOKEN_LESS;
-            else
+            } else {
                 token.type = TOKEN_LESS_GREATER;
+            }
             break;
         case ';':
             token.type = TOKEN_SEMICOLON;

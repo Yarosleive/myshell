@@ -1,0 +1,46 @@
+# Copy these commands into a running interactive mysh.
+# Run from the project root so output files are written under tests/.
+
+pwd
+echo "Checking commands and quoting"
+printf '<%s>\n' 'two words' a\ b
+
+# Conditions, command lists, and a pipeline
+false && echo "ERROR: this command should not run"
+false || echo "OR branch ran"
+printf 'one\ntwo\nthree\n' |
+wc -l
+
+# A subshell must not change the parent shell directory
+pwd
+(
+cd /tmp
+pwd
+)
+pwd
+
+# Pipe stdout and stderr together
+sh -c 'echo stdout; echo stderr >&2' |& cat
+
+# > creates or truncates, >> appends, and < reads a file
+echo "first line" > tests/manual_redirect.txt
+echo "second line" >> tests/manual_redirect.txt
+cat < tests/manual_redirect.txt
+
+# &> writes both output streams to one file
+sh -c 'echo stdout; echo stderr >&2' &> tests/manual_both.txt
+cat tests/manual_both.txt
+
+# &>> appends both output streams to one file
+sh -c 'echo more-stdout; echo more-stderr >&2' &>> tests/manual_both.txt
+cat tests/manual_both.txt
+
+# Change umask only inside a subshell
+(umask 000; echo "umask check" > tests/manual_umask.txt)
+ls -l tests/manual_umask.txt
+
+# Start a background job and wait for it
+sleep 0.1 &
+wait
+
+echo "Interactive commands finished"

@@ -10,11 +10,16 @@
 #include <errno.h>
 
 extern int is_interactive;
+extern int shell_last_status;
+extern pid_t shell_process_pid;
+
+int warned_about_stopped_jobs = 0;
 
 Builtin builtins[] = {
     {"cd", builtin_cd},
     {"pwd", builtin_pwd},
     {"exit", builtin_exit},
+    {"exec", builtin_exec},
     {"echo", builtin_echo},
     {"help", builtin_help},
     {"jobs", builtin_jobs},
@@ -57,11 +62,63 @@ int builtin_cd(char **args) {
 }
 
 int builtin_exit(char **args) {
-    int status = 0;
-    if (args[1] != NULL) {
-        status = atoi(args[1]);
+    int status = shell_last_status;
+
+    if (args[1] != NULL && args[2] != NULL) {
+        fprintf(stderr, "exit: too many arguments\n");
+        return 1;
     }
+
+    if (args[1] != NULL) {
+        int value;
+        char extra;
+
+        if (sscanf(args[1], "%d%c", &value, &extra) != 1 ||
+            value < 0 || value > 255) {
+            fprintf(stderr, "exit: numeric argument required (0-255)\n");
+            return 2;
+        }
+        status = value;
+    }
+
+    if (getpid() == shell_process_pid && is_interactive) {
+        int has_stopped = 0;
+        for (Job *job = job_table.head; job != NULL; job = job->next) {
+            if (job->state == JOB_STOPPED) {
+                has_stopped = 1;
+            }
+        }
+
+        if (has_stopped && !warned_about_stopped_jobs) {
+            fprintf(stderr, "There are stopped jobs.\n");
+            warned_about_stopped_jobs = 1;
+            return 1;
+        }
+
+        for (Job *job = job_table.head; job != NULL; job = job->next) {
+            if (job->state != JOB_DONE) {
+                kill(-job->pgid, SIGHUP);
+            }
+        }
+
+        for (Job *job = job_table.head; job != NULL; job = job->next) {
+            if (job->state == JOB_STOPPED) {
+                kill(-job->pgid, SIGCONT);
+            }
+        }
+    }
+
     exit(status);
+}
+
+int builtin_exec(char **args) {
+    if (args[1] == NULL) {
+        return 0;
+    }
+    execvp(args[1], &args[1]);
+    int status = errno == ENOENT ? 127 : 126;
+    fprintf(stderr, "mysh: exec: %s: %s\n", args[1], strerror(errno));
+    return status;
 }
 
 int builtin_pwd(char **args) {
@@ -100,7 +157,7 @@ int builtin_umask(char **args) {
     if (args[1] == NULL) {
         mode_t mask = umask(0);
         umask(mask);
-        printf("%04o\n", (unsigned int)mask);
+        printf("%04d\n", (int)mask);
         return 0;
     }
 
@@ -109,13 +166,13 @@ int builtin_umask(char **args) {
         return 1;
     }
 
-    unsigned int mask = 0;
+    int mask = 0;
     for (const char *digit = args[1]; *digit != '\0'; ++digit) {
         if (*digit < '0' || *digit > '7') {
             fprintf(stderr, "umask: invalid mask: %s\n", args[1]);
             return 1;
         }
-        mask = mask * 8 + (unsigned int)(*digit - '0');
+        mask = mask * 8 + (*digit - '0');
         if (mask > 0777) {
             fprintf(stderr, "umask: invalid mask: %s\n", args[1]);
             return 1;
@@ -158,6 +215,7 @@ int builtin_help(char **args) {
     puts("| `echo [-n] [аргументы]` | вывод аргументов |");
     puts("| `help` | краткая справка по встроенным командам |");
     puts("| `exit [код]` | завершение работы интерпретатора |");
+    puts("| `exec [команда]` | запуск команды вместо интерпретатора |");
     puts("| `jobs` | список заданий |");
     puts("| `fg [%n]` | перевод задания на передний план |");
     puts("| `bg [%n]` | продолжение остановленного задания в фоне |");

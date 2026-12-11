@@ -411,34 +411,3 @@ void parser_error(Parser *p, const char *msg) {
         fprintf(stderr, "my_shell: syntax error: %s\n", msg);
     }
 }
-
-void free_ast(ExprNode *node) {
-    if (!node) return;
-    switch (node->type) {
-        case NODE_LIST:
-        case NODE_AND_OR:
-        case NODE_PIPELINE:
-            free_ast(node->binary.left);
-            free_ast(node->binary.right);
-            break;
-        case NODE_SIMPLE:
-            free_ast(node->simple.redirs);
-            for (int i = 0; i < node->simple.argc; ++i) {
-                free(node->simple.args[i]);
-            }
-            free(node->simple.args);\
-            break;
-        case NODE_REDIR:
-            free_ast(node->redir.next);
-            free(node->redir.fname);
-            break;
-        case NODE_SUBSHELL:
-            free_ast(node->subshell.inner);
-            free_ast(node->subshell.redirs);
-            break;
-        case NODE_ARG:
-            free(node->word.value);
-            break;
-    }
-    free(node);
-}

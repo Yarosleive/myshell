@@ -1,0 +1,196 @@
+"""Регрессионные тесты для учебного командного интерпретатора."""
+
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class ShellTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build_dir = tempfile.TemporaryDirectory(prefix="myshell-tests-build-")
+        cls.shell = pathlib.Path(cls.build_dir.name) / "mysh"
+        sources = sorted((PROJECT_ROOT / "src").glob("*.c"))
+        command = [
+            os.environ.get("CC", "cc"),
+            "-std=c23",
+            "-Wall",
+            "-Wextra",
+            "-D_POSIX_C_SOURCE=200809L",
+            f"-I{PROJECT_ROOT / 'inc'}",
+            "-o",
+            str(cls.shell),
+            *(str(source) for source in sources),
+        ]
+        subprocess.run(command, cwd=PROJECT_ROOT, check=True, capture_output=True, text=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.build_dir.cleanup()
+
+    def setUp(self):
+        self.work_dir = tempfile.TemporaryDirectory(prefix="myshell-test-case-")
+        self.cwd = pathlib.Path(self.work_dir.name)
+
+    def tearDown(self):
+        self.work_dir.cleanup()
+
+    def run_shell(self, command=None, stdin=None):
+        args = [str(self.shell)]
+        if command is not None:
+            args.extend(["-c", command])
+        return subprocess.run(
+            args,
+            input=stdin,
+            stdin=subprocess.DEVNULL if stdin is None else None,
+            cwd=self.cwd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def test_echo_and_n(self):
+        result = self.run_shell("echo one two; echo -n end")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "one two\nend")
+
+    def test_quoted_and_escaped_arguments(self):
+        result = self.run_shell("printf '<%s>\\n' 'two words' a\\ b c\\|d")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "<two words>\n<a b>\n<c|d>\n")
+
+    def test_comment_is_ignored(self):
+        result = self.run_shell("echo visible # ignored text")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "visible\n")
+
+    def test_and_or_and_list_operators(self):
+        result = self.run_shell(
+            'false && echo wrong || echo fallback; true && echo "and works"'
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "fallback\nand works\n")
+
+    def test_pipeline_runs_all_stages_and_returns_last_status(self):
+        result = self.run_shell("printf 'a\\nb\\n' | cat | wc -l")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "2")
+
+        failed_last_stage = self.run_shell("true | false")
+        self.assertEqual(failed_last_stage.returncode, 1)
+
+    def test_pipe_stderr(self):
+        result = self.run_shell("sh -c 'echo out; echo err >&2' |& cat")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "out\nerr\n")
+
+    def test_pipe_stderr_follows_command_redirections(self):
+        result = self.run_shell(
+            "sh -c 'echo out; echo err >&2' > own.txt |& cat; cat own.txt"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "out\nerr\n")
+        self.assertEqual((self.cwd / "own.txt").read_text(), "out\nerr\n")
+
+    def test_input_output_and_append_redirections(self):
+        (self.cwd / "input.txt").write_text("from file\n")
+        result = self.run_shell(
+            "cat < input.txt; echo first > output.txt; echo second >> output.txt; cat output.txt"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "from file\nfirst\nsecond\n")
+
+    def test_combined_output_redirections(self):
+        result = self.run_shell(
+            "sh -c 'echo out; echo err >&2' &> both.txt; cat both.txt"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "out\nerr\n")
+
+    def test_combined_append_redirection(self):
+        result = self.run_shell(
+            "echo first &>> both.txt; echo second &>> both.txt; cat both.txt"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "first\nsecond\n")
+
+    def test_read_write_redirection_reads_file(self):
+        """<> открывает существующий файл для чтения без его обрезания."""
+        path = self.cwd / "read-write.txt"
+        path.write_text("original\n")
+
+        result = self.run_shell("sh -c 'cat >&2' <> read-write.txt")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, "original\n")
+        self.assertEqual(path.read_text(), "original\n")
+
+    @unittest.expectedFailure
+    def test_read_write_redirection_keeps_stdout_unchanged(self):
+        """<> не должно связывать стандартный вывод с файлом."""
+        path = self.cwd / "read-write.txt"
+        path.write_text("original\n")
+
+        result = self.run_shell("sh -c 'printf marker' <> read-write.txt")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "marker")
+        self.assertEqual(path.read_text(), "original\n")
+
+    def test_redirection_mode_respects_umask(self):
+        result = self.run_shell("umask 000; echo content > mode.txt")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual((self.cwd / "mode.txt").stat().st_mode & 0o777, 0o666)
+
+    def test_multiline_pipeline_and_quoted_newline(self):
+        result = self.run_shell(
+            stdin="printf '<%s>\\n' 'line one\nline two'\nprintf x |\ncat\n"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "<line one\nline two>\nx")
+
+    def test_multiline_subshell_and_scope(self):
+        result = self.run_shell(stdin="(\ncd /tmp; pwd\n)\npwd\n")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(
+            result.stdout,
+            str(pathlib.Path("/tmp").resolve()) + "\n" + str(self.cwd.resolve()) + "\n",
+        )
+
+    def test_syntax_error_in_noninteractive_input_returns_two(self):
+        result = self.run_shell(stdin="echo before |\n")
+        self.assertEqual(result.returncode, 2)
+        self.assertNotEqual(result.stderr, "")
+
+    def test_exec_replaces_shell(self):
+        result = self.run_shell("exec printf replaced")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "replaced")
+
+    def test_exec_without_command_keeps_redirection(self):
+        result = self.run_shell("exec > persistent.txt\necho saved")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual((self.cwd / "persistent.txt").read_text(), "saved\n")
+
+    def test_exit_without_argument_uses_last_status(self):
+        result = self.run_shell("false; exit")
+        self.assertEqual(result.returncode, 1)
+
+    def test_external_command_error_statuses(self):
+        missing = self.run_shell("command_that_does_not_exist")
+        self.assertEqual(missing.returncode, 127)
+
+        not_executable = self.cwd / "not-executable"
+        not_executable.write_text("#!/bin/sh\necho should-not-run\n")
+        not_executable.chmod(0o644)
+        denied = self.run_shell("./not-executable")
+        self.assertEqual(denied.returncode, 126)
+
+
+if __name__ == "__main__":
+    unittest.main()

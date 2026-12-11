@@ -10,6 +10,7 @@ typedef struct {
 
 int builtin_cd(char **args);
 int builtin_exit(char **args);
+int builtin_exec(char **args);
 int builtin_pwd(char ** args);
 int builtin_echo(char **args);
 int builtin_help(char **args);

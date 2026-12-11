@@ -10,13 +10,12 @@
 #include <signal.h>
 #include <errno.h>
 
-#define MAX_PIPE_LEN 256
-
 Jobs job_table = {NULL, NULL, 0};
 int next_job_id = 1;
 Job *current_job = NULL;
 Job *previous_job = NULL;
 extern int is_interactive;
+extern int shell_last_status;
 DisownedProc *disowned_procs = NULL;
 
 // Является ли функция встроенной
@@ -24,7 +23,8 @@ int is_builtin(char *name) {
     return (strcmp("echo", name) == 0 || strcmp("cd", name) == 0 || strcmp("pwd", name) == 0 ||
             strcmp("help", name) == 0 || strcmp("exit", name) == 0 || strcmp("jobs", name) == 0 ||
             strcmp("fg", name) == 0 || strcmp("bg", name) == 0 || strcmp("kill", name) == 0 ||
-            strcmp("wait", name) == 0 || strcmp("umask", name) == 0 || strcmp("disown", name) == 0);
+            strcmp("wait", name) == 0 || strcmp("umask", name) == 0 || strcmp("disown", name) == 0 ||
+            strcmp("exec", name) == 0);
 }
 
 // Игнорируем сигналы
@@ -97,7 +97,7 @@ int apply_redirections(ExprNode *redirs) {
             target_fd = STDIN_FILENO;
             flags = O_RDWR | O_CREAT;
         }
-        int fd = open(cur->redir.fname, flags, 0644);
+        int fd = open(cur->redir.fname, flags, 0666);
 
         if (fd < 0) {
             fprintf(stderr, "mysh: %s: %s\n", cur->redir.fname, strerror(errno));
@@ -150,8 +150,9 @@ void launch_command(ExprNode *node) {
     }
 
     execvp(args[0], args);
-    fprintf(stderr, "mysh: %s: command not found\n", args[0]);
-    exit(127);
+    int exec_status = errno == ENOENT ? 127 : 126;
+    fprintf(stderr, "mysh: %s: %s\n", args[0], strerror(errno));
+    exit(exec_status);
 }
 
 // по сути основная функция
@@ -184,7 +185,8 @@ int execute_list(ExprNode *node, int bg, char *cmd_line) {
     }
 
     int bg2 = node->binary.op == OP_AMPERSAND;
-    execute(node->binary.left, bg2 || bg, cmd_line);
+    int left_status = execute(node->binary.left, bg2 || bg, cmd_line);
+    shell_last_status = left_status;
 
     int status = 0;
     if (node->binary.right != NULL) {
@@ -198,6 +200,7 @@ int execute_and_or(ExprNode *node, int bg, char *cmd_line) {
         return 0;
     }
     int status = execute(node->binary.left, bg, cmd_line);
+    shell_last_status = status;
 
     if (node->binary.op == OP_AND_IF) {
         if (status == 0) {
@@ -211,20 +214,55 @@ int execute_and_or(ExprNode *node, int bg, char *cmd_line) {
     return status;
 }
 
-// Собираем все ноды пайплайна в один список и запоминаем их количество
-void collect_pipeline(ExprNode *node, ExprNode **cmds, int *count, int *pipe_stderr) {
-    if (node == NULL) {
-        return;
+// Собираем все ноды пайплайна в динамические массивы.
+int append_pipeline_command(ExprNode ***cmds, int **pipe_stderr, int *count, int *capacity, ExprNode *command) {
+    if (*count == *capacity) {
+        int new_capacity = *capacity == 0 ? 8 : *capacity * 2;
+        ExprNode **new_cmds = realloc(*cmds, sizeof(**cmds) * (size_t)new_capacity);
+        if (new_cmds == NULL) {
+            return -1;
+        }
+        *cmds = new_cmds;
+        int *new_pipe_stderr = realloc(*pipe_stderr, sizeof(**pipe_stderr) * (size_t)new_capacity);
+        if (new_pipe_stderr == NULL) {
+            return -1;
+        }
+        *pipe_stderr = new_pipe_stderr;
+        for (int i = *capacity; i < new_capacity; ++i) {
+            (*pipe_stderr)[i] = 0;
+        }
+        *capacity = new_capacity;
     }
-    if (node->type == NODE_PIPELINE && (node->binary.op == OP_PIPE || node->binary.op == OP_PIPE_ERR)) {
-        collect_pipeline(node->binary.left, cmds, count, pipe_stderr);
-        pipe_stderr[*count - 1] = node->binary.op == OP_PIPE_ERR;
-        collect_pipeline(node->binary.right, cmds, count, pipe_stderr);
-    } else if (node != NULL) {
-        cmds[(*count)++] = node;
-    }
+    (*cmds)[(*count)++] = command;
+    return 0;
 }
 
+int collect_pipeline(ExprNode *node, ExprNode ***cmds, int **pipe_stderr, int *count, int *capacity) {
+    if (node == NULL) {
+        return 0;
+    }
+    if (node->type == NODE_PIPELINE && (node->binary.op == OP_PIPE || node->binary.op == OP_PIPE_ERR)) {
+        if (collect_pipeline(node->binary.left, cmds, pipe_stderr, count, capacity) != 0) {
+            return -1;
+        }
+        if (*count == 0) {
+            return -1;
+        }
+        (*pipe_stderr)[*count - 1] = node->binary.op == OP_PIPE_ERR;
+        return collect_pipeline(node->binary.right, cmds, pipe_stderr, count, capacity);
+    }
+    return append_pipeline_command(cmds, pipe_stderr, count, capacity, node);
+}
+
+void terminate_pipeline(pid_t *pids, int count) {
+    for (int i = 0; i < count; ++i) {
+        kill(pids[i], SIGTERM);
+    }
+    for (int i = 0; i < count; ++i) {
+        while (waitpid(pids[i], NULL, 0) < 0 && errno == EINTR) {
+        }
+    }
+}
 
 /*Функция вышла огромная, но по-другому не вышло.
 Сначала записываем все ноды в список, создаем (n-1) пайпов.
@@ -241,39 +279,79 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
     if (node == NULL) {
         return 0;
     }
-    
-    ExprNode *cmds[MAX_PIPE_LEN];
-    int pipe_stderr[MAX_PIPE_LEN] = {0};
+
+    ExprNode **cmds = NULL;
+    int *pipe_stderr = NULL;
     int count = 0;
-    collect_pipeline(node, cmds, &count, pipe_stderr);
+    int capacity = 0;
+    if (collect_pipeline(node, &cmds, &pipe_stderr, &count, &capacity) != 0) {
+        fprintf(stderr, "mysh: unable to allocate pipeline\n");
+        free(cmds);
+        free(pipe_stderr);
+        return 1;
+    }
 
-    if (count <= 0) {
+    if (count == 0) {
+        free(cmds);
+        free(pipe_stderr);
         return 0;
-    } else if (count == 1) {
-        return execute(cmds[0], bg, cmd_line);
+    }
+    if (count == 1) {
+        int status = execute(cmds[0], bg, cmd_line);
+        free(cmds);
+        free(pipe_stderr);
+        return status;
     }
 
-    int has_tty = is_interactive && isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == getpgrp());
-
-    int num_pipes = count - 1;
-    int pipefds[num_pipes][2];
-
-    for (int i = 0; i < num_pipes; i++) {
-        if (pipe(pipefds[i]) < 0) {
-            fprintf(stderr, "execute_pipeline: pipe\n");
-            exit(1);
-        }
+    pid_t *pids = malloc(sizeof(*pids) * count);
+    ProcState *proc_states = malloc(sizeof(*proc_states) * count);
+    if (pids == NULL || proc_states == NULL) {
+        fprintf(stderr, "mysh: unable to allocate pipeline\n");
+        free(pids);
+        free(proc_states);
+        free(cmds);
+        free(pipe_stderr);
+        return 1;
     }
 
-    pid_t pids[MAX_PIPE_LEN];
+    int has_tty = is_interactive && isatty(STDIN_FILENO) && tcgetpgrp(STDIN_FILENO) == getpgrp();
+    int previous_read = -1;
+    int started = 0;
     pid_t pgid = 0;
 
     for (int i = 0; i < count; ++i) {
-        pid_t pid = fork();
+        int current_pipe[2] = {-1, -1};
+        if (i + 1 < count && pipe(current_pipe) < 0) {
+            perror("mysh: pipe");
+            if (previous_read >= 0) {
+                close(previous_read);
+            }
+            terminate_pipeline(pids, started);
+            free(pids);
+            free(proc_states);
+            free(cmds);
+            free(pipe_stderr);
+            return 1;
+        }
 
+        pid_t pid = fork();
         if (pid < 0) {
-            fprintf(stderr, "Execute_pipeline: fork\n");
-            exit(1);
+            perror("mysh: fork");
+            if (previous_read >= 0) {
+                close(previous_read);
+            }
+            if (current_pipe[0] >= 0) {
+                close(current_pipe[0]);
+            }
+            if (current_pipe[1] >= 0) {
+                close(current_pipe[1]);
+            }
+            terminate_pipeline(pids, started);
+            free(pids);
+            free(proc_states);
+            free(cmds);
+            free(pipe_stderr);
+            return 1;
         } else if (pid == 0) {
             if (is_interactive) {
                 if (i == 0) {
@@ -289,134 +367,129 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
                 child_take_terminal_control(pgid, has_tty);
             }
 
-            if (i > 0) {
-                if (dup2(pipefds[i - 1][0], STDIN_FILENO) < 0) {
-                    fprintf(stderr, "Execute_pipeline: dup2\n");
-                    exit(1);
-                }
+            if (previous_read >= 0 && dup2(previous_read, STDIN_FILENO) < 0) {
+                perror("mysh: dup2");
+                _exit(1);
+            }
+            if (current_pipe[1] >= 0 && dup2(current_pipe[1], STDOUT_FILENO) < 0) {
+                perror("mysh: dup2");
+                _exit(1);
             }
 
-            if (i < num_pipes) {
-                if (dup2(pipefds[i][1], STDOUT_FILENO) < 0) {
-                    fprintf(stderr, "Execute_pipeline: dup2\n");
-                    exit(1);
-                }
+            if (previous_read >= 0) {
+                close(previous_read);
+            }
+            if (current_pipe[0] >= 0) {
+                close(current_pipe[0]);
+            }
+            if (current_pipe[1] >= 0) {
+                close(current_pipe[1]);
             }
 
-            for (int j = 0; j < num_pipes; ++j) {
-                close(pipefds[j][0]);
-                close(pipefds[j][1]);
+            ExprNode *command = cmds[i];
+            if (command == NULL) {
+                _exit(0);
             }
 
-            if (cmds[i] == NULL) {
-                continue;
-            } else if (cmds[i]->type == NODE_SIMPLE) {
-                if (apply_redirections(cmds[i]->simple.redirs) != 0) {
-                    exit(1);
-                }
-                if (i < num_pipes && pipe_stderr[i] && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
-                    perror("dup2");
-                    exit(1);
-                }
-                char **args = cmds[i]->simple.args;
+            ExprNode *redirs = command->type == NODE_SIMPLE ? command->simple.redirs : command->subshell.redirs;
+            if (apply_redirections(redirs) != 0) {
+                _exit(1);
+            }
+
+            if (i + 1 < count && pipe_stderr[i] && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
+                perror("mysh: dup2");
+                _exit(1);
+            }
+
+            if (command->type == NODE_SIMPLE) {
+                char **args = command->simple.args;
                 int builtin_status = execute_builtin(args);
                 if (builtin_status != -1) {
-                    exit(builtin_status);
+                    fflush(stdout);
+                    fflush(stderr);
+                    _exit(builtin_status);
                 }
+
                 execvp(args[0], args);
-                fprintf(stderr, "mysh: %s: command not found\n", args[0]);
-                exit(127);
-            } else if (cmds[i]->type == NODE_SUBSHELL) {
-                if (apply_redirections(cmds[i]->subshell.redirs) != 0) {
-                    exit(1);
-                }
-                if (i < num_pipes && pipe_stderr[i] && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
-                    perror("dup2");
-                    exit(1);
-                }
-                
-                int status = execute(cmds[i]->subshell.inner, 0, cmd_line);
-                exit(status);
-            } else {
-                fprintf(stderr, "Error: unexpected node type %d in pipeline\n", cmds[i]->type);
-                exit(1);
+                int exec_status = errno == ENOENT ? 127 : 126;
+                fprintf(stderr, "mysh: %s: %s\n", args[0], strerror(errno));
+                _exit(exec_status);
             }
-        } else {
-            // Устанавливаем пид группы
-            if (i == 0) {
-                pgid = is_interactive ? pid : getpgrp();
+            if (command->type == NODE_SUBSHELL) {
+                int status = execute(command->subshell.inner, 0, cmd_line);
+                fflush(stdout);
+                fflush(stderr);
+                _exit(status);
             }
-            if (is_interactive) {
-                setpgid(pid, pgid);
-            }
-            pids[i] = pid;
+
+            fprintf(stderr, "mysh: unexpected node type %d in pipeline\n", command->type);
+            _exit(1);
         }
+
+        if (i == 0) {
+            pgid = is_interactive ? pid : getpgrp();
+        }
+        if (is_interactive) {
+            setpgid(pid, pgid);
+        }
+        pids[started++] = pid;
+
+        if (previous_read >= 0) {
+            close(previous_read);
+        }
+        if (current_pipe[1] >= 0) {
+            close(current_pipe[1]);
+        }
+        previous_read = current_pipe[0];
     }
 
-    for (int i = 0; i < num_pipes; i++) {
-        close(pipefds[i][0]);
-        close(pipefds[i][1]);
+    if (previous_read >= 0) {
+        close(previous_read);
     }
 
     if (bg) {
         int job_id = add_job(pgid, cmd_line, pids, count);
         printf("[%d] %d\n", job_id, (int)pids[count - 1]);
+        free(pids);
+        free(proc_states);
+        free(cmds);
+        free(pipe_stderr);
         return 0;
     }
 
-    int had_tty = has_tty;
-    if (had_tty) {
-        (void)take_terminal_control(pgid);
-    }
-
-    ProcState proc_states[MAX_PIPE_LEN];
-    for (int i = 0; i < count; i++) {
-        proc_states[i] = PROC_RUNNING;
+    if (has_tty) {
+        take_terminal_control(pgid);
     }
 
     int last_status = 0;
     int stopped = 0;
-
-    while (1) {
+    int stopped_status = 128 + SIGTSTP;
+    for (int i = 0; i < count; ++i) {
         int status = 0;
-        pid_t w;
+        pid_t waited;
         do {
-            w = waitpid(-pgid, &status, WUNTRACED);
-        } while (w < 0 && errno == EINTR);
+            waited = waitpid(pids[i], &status, WUNTRACED);
+        } while (waited < 0 && errno == EINTR);
 
-        if (w < 0) {
-            if (errno == ECHILD) {
-                break;
+        if (waited < 0) {
+            if (errno != ECHILD) {
+                perror("mysh: waitpid");
             }
-            perror("waitpid");
-            break;
-        }
-
-        int idx = -1;
-        for (int i = 0; i < count; ++i) {
-            if (pids[i] == w) {
-                idx = i;
-                break;
-            }
+            proc_states[i] = PROC_DONE;
+            continue;
         }
 
         if (WIFSTOPPED(status)) {
-            if (idx >= 0) {
-                proc_states[idx] = PROC_STOPPED;
-            }
+            proc_states[i] = PROC_STOPPED;
             stopped = 1;
-            break;
-        }
-
-        if (WIFEXITED(status) || WIFSIGNALED(status)) {
-            if (idx >= 0) {
-                proc_states[idx] = PROC_DONE;
-            }
-            if (w == pids[count - 1]) {
+            stopped_status = 128 + WSTOPSIG(status);
+        } else {
+            proc_states[i] = PROC_DONE;
+            if (i == count - 1) {
                 if (WIFEXITED(status)) {
-                    last_status =  WEXITSTATUS(status);
+                    last_status = WEXITSTATUS(status);
                 } else if (WIFSIGNALED(status)) {
-                    last_status =  128 + WTERMSIG(status);
+                    last_status = 128 + WTERMSIG(status);
                 } else {
                     last_status = 1;
                 }
@@ -424,13 +497,16 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
         }
     }
 
-    restore_terminal_control(had_tty);
-
+    restore_terminal_control(has_tty);
     if (stopped) {
         record_stopped_job(pgid, cmd_line, pids, count, proc_states);
-        return 128 + SIGTSTP;
+        last_status = stopped_status;
     }
 
+    free(pids);
+    free(proc_states);
+    free(cmds);
+    free(pipe_stderr);
     return last_status;
 }
 
@@ -445,15 +521,35 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     }
     char **args = node->simple.args;
 
+    if (bg == 0 && strcmp(args[0], "exec") == 0) {
+        if (apply_redirections(node->simple.redirs) != 0) {
+            return 1;
+        }
+        if (args[1] == NULL) {
+            return builtin_exec(args);
+        }
+        int status = builtin_exec(args);
+        if (is_interactive) {
+            return status;
+        }
+        exit(status);
+    }
+
     if (bg == 0 && is_builtin(args[0])) {
         int saved_stdout = dup(STDOUT_FILENO);
         int saved_stdin = dup(STDIN_FILENO);
         int saved_stderr = dup(STDERR_FILENO);
         if (saved_stdout < 0 || saved_stdin < 0 || saved_stderr < 0) {
             perror("mysh: dup");
-            if (saved_stdout >= 0) close(saved_stdout);
-            if (saved_stdin >= 0) close(saved_stdin);
-            if (saved_stderr >= 0) close(saved_stderr);
+            if (saved_stdout >= 0) {
+                close(saved_stdout);
+            }
+            if (saved_stdin >= 0) {
+                close(saved_stdin);
+            }
+            if (saved_stderr >= 0) {
+                close(saved_stderr);
+            }
             return 1;
         }
 
@@ -509,8 +605,9 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
         }
 
         execvp(args[0], args);
-        fprintf(stderr, "mysh: %s: command not found\n", args[0]);
-        exit(127);
+        int exec_status = errno == ENOENT ? 127 : 126;
+        fprintf(stderr, "mysh: %s: %s\n", args[0], strerror(errno));
+        exit(exec_status);
     }
 
     if (is_interactive) {
@@ -526,7 +623,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
 
     int had_tty = has_tty;
     if (had_tty) {
-        (void)take_terminal_control(pid);
+        take_terminal_control(pid);
     }
 
     int status = 0;
@@ -599,7 +696,7 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
 
     int had_tty = has_tty;
     if (had_tty) {
-        (void)take_terminal_control(pid);
+        take_terminal_control(pid);
     }
 
     int status = 0;

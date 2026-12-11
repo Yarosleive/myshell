@@ -7,16 +7,20 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <errno.h>
+#include <ctype.h>
 
 #include "lexer.h"
 #include "parser.h"
 #include "executor.h"
 #include "jobs.h"
 #include "ast.h"
+#include "builtins.h"
 
 #define MAX_LINE 2048
 
 int is_interactive = 0;
+int shell_last_status = 0;
+pid_t shell_process_pid = 0;
 
 int write_terminal(const char *text, size_t length) {
     while (length > 0) {
@@ -33,7 +37,8 @@ int write_terminal(const char *text, size_t length) {
     return 0;
 }
 
-void make_prompt(char *prompt, size_t cap, int continuation) {
+// выводит путь при выводе приглашения
+void make_path(char *prompt, size_t cap, int continuation) {
     if (continuation) {
         snprintf(prompt, cap, "> ");
         return;
@@ -47,6 +52,7 @@ void make_prompt(char *prompt, size_t cap, int continuation) {
     }
 }
 
+// перерисовка строки, которую юзер вводит в данный момент
 void redraw_input(const char *prompt, const char *line, size_t length, size_t cursor) {
     write_terminal("\r", 1);
     write_terminal(prompt, strlen(prompt));
@@ -55,7 +61,7 @@ void redraw_input(const char *prompt, const char *line, size_t length, size_t cu
 
     if (cursor < length) {
         char move_left[32];
-        int move_len = snprintf(move_left, sizeof(move_left), "\033[%zuD", length - cursor);
+        int move_len = snprintf(move_left, sizeof(move_left), "\033[%zuD", length - cursor); // D - сдвиг курсора
         if (move_len > 0 && (size_t)move_len < sizeof(move_left)) {
             write_terminal(move_left, (size_t)move_len);
         }
@@ -71,16 +77,18 @@ int read_interactive_line(char *line, size_t cap, int continuation) {
     }
 
     raw = original;
+    // убираем канонический режим, чтобы читать не после Enter, а по символу
+    // дабы влево-вправо двигать курсор
     raw.c_lflag &= (tcflag_t)~(ICANON | ECHO);
-    raw.c_cc[VMIN] = 1;
-    raw.c_cc[VTIME] = 0;
-    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) < 0) {
+    raw.c_cc[VMIN] = 1; // read дожидается хотя бы 1 символа
+    raw.c_cc[VTIME] = 0; // таймаут отсутствует
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) < 0) { // устанавливаем настройки
         perror("mysh: tcsetattr");
         return -1;
     }
 
     char prompt[4096];
-    make_prompt(prompt, sizeof(prompt), continuation);
+    make_path(prompt, sizeof(prompt), continuation);
     write_terminal(prompt, strlen(prompt));
 
     size_t length = 0;
@@ -106,14 +114,16 @@ int read_interactive_line(char *line, size_t cap, int continuation) {
             write_terminal("\n", 1);
             break;
         }
-        if (ch == 27) { // Escape sequence for cursor movement
+        // 27 - стреки: <- и ->
+        if (ch == 27) {
+            // Клавиши со стрелками обычно передают не один символ, а последовательность символов.
             unsigned char sequence[2];
             if (read(STDIN_FILENO, &sequence[0], 1) == 1 && sequence[0] == '[' &&
                 read(STDIN_FILENO, &sequence[1], 1) == 1) {
-                if (sequence[1] == 'D' && cursor > 0) {
+                if (sequence[1] == 'D' && cursor > 0) { // ESC [ D - влево
                     --cursor;
                     redraw_input(prompt, line, length, cursor);
-                } else if (sequence[1] == 'C' && cursor < length) {
+                } else if (sequence[1] == 'C' && cursor < length) { // // ESC [ С - вправо
                     ++cursor;
                     redraw_input(prompt, line, length, cursor);
                 }
@@ -147,6 +157,7 @@ int read_interactive_line(char *line, size_t cap, int continuation) {
     return result;
 }
 
+// читаем строку
 int read_shell_line(char *line, size_t cap, int continuation) {
     if (!is_interactive) {
         return fgets(line, (int)cap, stdin) == NULL ? 0 : 1;
@@ -185,29 +196,142 @@ void init_shell() {
     }
 }
 
+// нужно ли продолжать ввод при законченной строке
 int continue_line(char *line) {
-    int len = strlen(line);
-    if (len == 0) {
-        return 0;
-    }
-    int idx = len - 1;
-    if (line[idx] == '\n') {
-        --idx;
-    }
-    if (idx < 0) {
-        return 0;
-    }
+    size_t len = strlen(line);
+    char quote = '\0';
+    int paren_depth = 0;
+    int last_is_operator = 0;
+    char last_operator[4] = "";
 
-    if (line[idx] == '\\') {
-        int backslash_counter = 0;
-        while (idx >= 0 && line[idx] == '\\') {
-            ++backslash_counter;
-            --idx;
+    for (size_t i = 0; i < len; ++i) {
+        char c = line[i];
+        if (quote != '\0') {
+            if (quote == '"' && c == '\\' && i + 1 < len) { // содержимое кавычек пропускаем
+                ++i;
+                continue;
+            }
+            if (c == quote) {
+                quote = '\0';
+                last_is_operator = 0;
+            }
+            continue;
         }
-        return (backslash_counter % 2) != 0;
+        if (c == '#' && (i == 0 || isspace(line[i - 1]) ||
+                         strchr("|&;()<>\n", line[i - 1]) != NULL)) {
+            break;
+        }
+        if (c == '\\') {
+            if (i + 1 < len && line[i + 1] == '\n') {
+                if (i + 2 == len) {
+                    return 1; // обратный слэш в конце строки, ждём след ввод
+                }
+                ++i;
+                continue;
+            }
+            if (i + 1 == len) {
+                return 1;
+            }
+            ++i;
+            last_is_operator = 0;
+            continue;
+        }
+        if (c == '\'' || c == '"') { // запоминаем кавычку
+            quote = c;
+            last_is_operator = 0;
+            continue;
+        }
+        if (c == '(') {
+            ++paren_depth;
+            strcpy(last_operator, "(");
+            last_is_operator = 1;
+            continue;
+        }
+        if (c == ')') {
+            if (paren_depth > 0) {
+                --paren_depth;
+            }
+            last_is_operator = 0;
+            continue;
+        }
+        if (c == '|' || c == '&' || c == '<' || c == '>') {
+            size_t op_start = i;
+            while (i + 1 < len && (line[i + 1] == '|' || line[i + 1] == '&' ||
+                                   line[i + 1] == '<' || line[i + 1] == '>')) {
+                ++i;
+            }
+            size_t op_len = i - op_start + 1;
+            if (op_len > sizeof(last_operator) - 1) {
+                op_len = sizeof(last_operator) - 1;
+            }
+            memcpy(last_operator, line + op_start, op_len);
+            last_operator[op_len] = '\0';
+            last_is_operator = 1;
+            continue;
+        }
+        if (c == ';') {
+            strcpy(last_operator, ";");
+            last_is_operator = 1;
+            continue;
+        }
+        if (!isspace((unsigned char)c)) {
+            last_is_operator = 0;
+        }
     }
 
+    if (quote != '\0' || paren_depth > 0) { // не законч строка или скобка не закрытая
+        return 1;
+    }
+    if (last_is_operator && // заканчивается ли команд оператором бещ продолжения
+        (strcmp(last_operator, "|") == 0 || strcmp(last_operator, "|&") == 0 ||
+         strcmp(last_operator, "||") == 0 || strcmp(last_operator, "&&") == 0 ||
+         strcmp(last_operator, "<") == 0 || strcmp(last_operator, ">") == 0 ||
+         strcmp(last_operator, ">>") == 0 || strcmp(last_operator, "<>") == 0 ||
+         strcmp(last_operator, "&>") == 0 || strcmp(last_operator, "&>>") == 0)) {
+        return 1;
+    }
     return 0;
+}
+
+// удаление обратного слэша в конце строки, если есть продолжение у строки
+int strip_line_continuation(char *line) {
+    size_t len = strlen(line);
+    if (len < 2 || line[len - 1] != '\n') {
+        return 0;
+    }
+    size_t slash_start = len - 1;
+    while (slash_start > 0 && line[slash_start - 1] == '\\') {
+        --slash_start;
+    }
+    size_t slash_count = len - 1 - slash_start;
+    if (slash_count == 0 || slash_count % 2 == 0) {
+        return 0;
+    }
+
+    char quote = '\0';
+    for (size_t i = 0; i < slash_start; ++i) {
+        char c = line[i];
+        if (quote == '\'') {
+            if (c == '\'') {
+                quote = '\0';
+            }
+        } else if (quote == '"') {
+            if (c == '\\' && i + 1 < slash_start) { // внутри кавычек игнорим спец символы
+                ++i;
+            } else if (c == '"') {
+                quote = '\0';
+            }
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+        } else if (c == '\\' && i + 1 < slash_start) {
+            ++i;
+        }
+    }
+    if (quote == '\'') {
+        return 0;
+    }
+    line[len - 2] = '\0';
+    return 1;
 }
 
 int run_command_line(char *line, int dump_tokens, int dump_ast) {
@@ -267,6 +391,64 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
     return status;
 }
 
+// обраюотка команд, переданныз через -с
+int run_command_text(const char *text) {
+    char pending[MAX_LINE * 4] = "";
+    size_t used = 0;
+    const char *cursor = text;
+    while (*cursor != '\0') {
+        const char *newline = strchr(cursor, '\n');
+        size_t part_len = newline == NULL ? strlen(cursor) : (size_t)(newline - cursor) + 1;
+        if (used + part_len >= sizeof(pending)) {
+            fprintf(stderr, "mysh: command line is too long\n");
+            return 2;
+        }
+        memcpy(pending + used, cursor, part_len);
+        used += part_len;
+        pending[used] = '\0';
+        cursor += part_len;
+
+        while (continue_line(pending)) {
+            if (strip_line_continuation(pending)) {
+                used = strlen(pending);
+            }
+            if (*cursor == '\0') {
+                run_command_line(pending, 0, 0);
+                return 2;
+            }
+            newline = strchr(cursor, '\n');
+            part_len = newline == NULL ? strlen(cursor) : (size_t)(newline - cursor) + 1;
+            if (used + part_len >= sizeof(pending)) {
+                return 2;
+            }
+            memcpy(pending + used, cursor, part_len);
+            used += part_len;
+            pending[used] = '\0';
+            cursor += part_len;
+        }
+
+        int status = run_command_line(pending, 0, 0);
+        if (status == 2) {
+            return 2;
+        }
+        shell_last_status = status;
+        pending[0] = '\0';
+        used = 0;
+    }
+    if (used != 0) {
+        if (continue_line(pending)) {
+            run_command_line(pending, 0, 0);
+            return 2;
+        }
+        int status = run_command_line(pending, 0, 0);
+        if (status == 2) {
+            return 2;
+        }
+        shell_last_status = status;
+    }
+    return shell_last_status;
+}
+
 int main(int argc, char *argv[]) {
     int dump_tokens = 0;
     int dump_ast = 0;
@@ -288,6 +470,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    shell_process_pid = getpid();
     if (cmd_to_run != NULL || dump_tokens || dump_ast) {
         is_interactive = 0;
     } else {
@@ -295,7 +478,10 @@ int main(int argc, char *argv[]) {
     }
 
     if (cmd_to_run != NULL) {
-        return run_command_line(cmd_to_run, dump_tokens, dump_ast);
+        if (dump_tokens || dump_ast) {
+            return run_command_line(cmd_to_run, dump_tokens, dump_ast);
+        }
+        return run_command_text(cmd_to_run);
     }
 
     if (dump_tokens || dump_ast) {
@@ -311,19 +497,30 @@ int main(int argc, char *argv[]) {
 
     while (1) {
         int result = read_shell_line(full_line, sizeof(full_line), 0);
-        if (result <= 0) {
-            break;
+        if (result == 0) {
+            if (is_interactive) {
+                char *exit_args[] = {"exit", NULL};
+                if (builtin_exit(exit_args) != 0) {
+                    continue;
+                }
+            }
+            return shell_last_status;
+        }
+        if (result < 0) {
+            return 1;
         }
 
         while (continue_line(full_line)) {
-            int flen = strlen(full_line);
-            while (flen > 0 && ((full_line[flen - 1] == '\n') || (full_line[flen - 1] == '\\'))) {
-                full_line[flen - 1] = '\0';
-                --flen;
-            }
+            (void)strip_line_continuation(full_line);
             char next_buf[MAX_LINE];
             result = read_shell_line(next_buf, sizeof(next_buf), 1);
             if (result <= 0) {
+                if (!is_interactive) {
+                    (void)run_command_line(full_line, 0, 0);
+                    return 2;
+                }
+                fprintf(stderr, "mysh: syntax error: incomplete command\n");
+                full_line[0] = '\0';
                 break;
             }
             size_t used = strlen(full_line);
@@ -337,8 +534,11 @@ int main(int argc, char *argv[]) {
         }
 
         if (full_line[0] != '\0') {
-            run_command_line(full_line, 0, 0);
+            int status = run_command_line(full_line, 0, 0);
+            if (status == 2 && !is_interactive) {
+                return 2;
+            }
+            shell_last_status = status;
         }
     }
-    return 0;
 }
