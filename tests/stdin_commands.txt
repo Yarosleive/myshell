@@ -27,7 +27,7 @@ line-two'
 # Test: a multiline subshell runs in a child and its redirection applies to the group.
 # Expected: the saved file contains the message and current directory.
 (
-echo inside-subshell
+echo inside-subshell;
 pwd
 ) > tests/stdin_subshell.txt
 cat < tests/stdin_subshell.txt

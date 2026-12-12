@@ -348,6 +348,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
             return 1;
         }
 
+        fflush(NULL);
         pid_t pid = fork();
         if (pid < 0) {
             perror("mysh: fork");
@@ -593,6 +594,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     
     int has_tty = is_interactive && isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == getpgrp());
 
+    fflush(NULL);
     pid_t pid = fork();
     if (pid < 0) {
         fprintf(stderr, "execute_simple: fork\n");
@@ -676,6 +678,7 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
 
     int has_tty = is_interactive && isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == getpgrp());
 
+    fflush(NULL);
     pid_t pid = fork();
     if (pid < 0) {
         perror("pid");

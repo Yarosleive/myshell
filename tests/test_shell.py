@@ -205,6 +205,24 @@ class ShellTests(unittest.TestCase):
             str(pathlib.Path("/tmp").resolve()) + "\n" + str(self.cwd.resolve()) + "\n",
         )
 
+    def test_subshell_does_not_repeat_parent_stdout_buffer(self):
+        """Проверяет, что fork subshell не сбрасывает повторно буфер родителя."""
+        result = self.run_shell(
+            stdin=(
+                "echo before-subshell\n"
+                "(\n"
+                "echo inside-subshell\n"
+                ")\n"
+                "echo after-subshell\n"
+            )
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(
+            result.stdout,
+            "before-subshell\ninside-subshell\nafter-subshell\n",
+        )
+
     def test_syntax_error_in_noninteractive_input_returns_two(self):
         result = self.run_shell(stdin="echo before |\n")
         self.assertEqual(result.returncode, 2)
