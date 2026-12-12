@@ -18,6 +18,14 @@ printf 'empty argument: <%s>\n' ''
 # Expected: <before middle after>
 printf '<%s>\n' before" middle "after
 
+# Test: --dump-tokens with -c prints tokens instead of executing the command.
+# Expected: token_dump_marker appears inside a token record, not as command output.
+./main --dump-tokens -c 'echo token_dump_marker |& cat'
+
+# Test: --dump-ast with -c prints the parsed command tree without executing it.
+# Expected: NODE_PIPELINE and the echo arguments appear; no standalone marker is printed.
+./main --dump-ast -c 'echo ast_dump_marker | cat'
+
 # Test: a hash inside quotes is literal, while a trailing comment is ignored.
 # Expected: hash # is literal
  echo "hash # is literal" # this comment is ignored
@@ -101,6 +109,11 @@ echo first-line > tests/manual_redirect.txt
 echo second-line >> tests/manual_redirect.txt
 cat < tests/manual_redirect.txt
 
+# Test: a file can feed a pipeline through an input redirection.
+# Expected: the pipeline prints 3 lines.
+printf 'red-one\nred-two\nred-three\n' > tests/manual_pipe_input.txt
+wc -l < tests/manual_pipe_input.txt | tr -d ' '
+
 # Test: &> sends stdout and stderr to the same file.
 # Expected: both lines appear when cat reads the file.
 sh -c 'echo combined-out; echo combined-err >&2' &> tests/manual_both.txt
@@ -135,6 +148,11 @@ yes | head -n 1
 # Expected: a diagnostic, followed by the recovery message.
 manual_command_that_does_not_exist
 echo shell-continued-after-command-error
+
+# Test: a failed input redirection reports an error but does not stop the shell.
+# Expected: an error about the missing file, followed by this recovery message.
+cat < tests/manual-file-that-does-not-exist
+echo shell-continued-after-redirection-error
 
 # Test: jobs lists a running background task; kill and wait clean it up.
 # Expected: jobs shows Running, kill stops it, and wait returns to the prompt.

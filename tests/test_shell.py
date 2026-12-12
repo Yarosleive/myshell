@@ -54,6 +54,85 @@ class ShellTests(unittest.TestCase):
             timeout=10,
         )
 
+    def test_dump_tokens_prints_tokens_without_running_command(self):
+        """Проверяет лексемы в --dump-tokens и отсутствие выполнения команды."""
+        result = subprocess.run(
+            [
+                str(self.shell),
+                "--dump-tokens",
+                "-c",
+                "echo 'token text' |& cat > tokens-side-effect.txt",
+            ],
+            cwd=self.cwd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("value='token text' length=10", result.stdout)
+        self.assertIn("|& - token pipe with stderr", result.stdout)
+        self.assertIn("> - token greater", result.stdout)
+        self.assertIn("eof token", result.stdout)
+        self.assertFalse((self.cwd / "tokens-side-effect.txt").exists())
+
+    def test_dump_ast_prints_tree_without_running_command(self):
+        """Проверяет структуру AST в --dump-ast и отсутствие выполнения команд."""
+        result = subprocess.run(
+            [
+                str(self.shell),
+                "--dump-ast",
+                "-c",
+                "echo ast-only | cat > ast-side-effect.txt",
+            ],
+            cwd=self.cwd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("NODE_PIPELINE (op: |)", result.stdout)
+        self.assertIn('arg[0]: "echo"', result.stdout)
+        self.assertIn('arg[1]: "ast-only"', result.stdout)
+        self.assertIn('NODE_REDIR (op: >, file: "ast-side-effect.txt")', result.stdout)
+        self.assertFalse((self.cwd / "ast-side-effect.txt").exists())
+
+    def test_dump_tokens_reads_command_from_stdin(self):
+        """Проверяет --dump-tokens, когда входная команда читается из stdin."""
+        input_text = (PROJECT_ROOT / "tests" / "dump_input.txt").read_text()
+        result = subprocess.run(
+            [str(self.shell), "--dump-tokens"],
+            input=input_text,
+            cwd=self.cwd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("value='stdin-dump' length=10", result.stdout)
+        self.assertIn("| - token pipe", result.stdout)
+        self.assertIn("eof token", result.stdout)
+        self.assertFalse((self.cwd / "dump-stdin-side-effect.txt").exists())
+
+    def test_dump_ast_reads_command_from_stdin(self):
+        """Проверяет --dump-ast для команды, поданной через stdin."""
+        input_text = (PROJECT_ROOT / "tests" / "dump_input.txt").read_text()
+        result = subprocess.run(
+            [str(self.shell), "--dump-ast"],
+            input=input_text,
+            cwd=self.cwd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("NODE_PIPELINE (op: |)", result.stdout)
+        self.assertIn('arg[1]: "stdin-dump"', result.stdout)
+        self.assertFalse((self.cwd / "dump-stdin-side-effect.txt").exists())
+
     def test_echo_and_n(self):
         result = self.run_shell("echo one two; echo -n end")
         self.assertEqual(result.returncode, 0)
