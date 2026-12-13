@@ -49,12 +49,14 @@ int execute_builtin(char **args) {
 int builtin_cd(char **args) {
     const char *path = args[1];
     if (path == NULL) {
+        // берём домашний каталог из переменной окружения HOME
         path = getenv("HOME");
         if (path == NULL) {
             fprintf(stderr, "cd: HOME not set\n");
             return 1;
         }
     }
+    // меняем текущий каталог
     if (chdir(path) != 0) {
         fprintf(stderr, "cd\n");
         return 1;
@@ -75,7 +77,7 @@ int builtin_exit(char **args) {
     if (args[1] != NULL) {
         int value;
         char extra;
-
+        // exit a - ошибка
         if (sscanf(args[1], "%d%c", &value, &extra) != 1 || value < 0 || value > 255) {
             fprintf(stderr, "exit: numeric argument required (0-255)\n");
             return 2;
@@ -91,7 +93,7 @@ int builtin_exit(char **args) {
                 has_stopped = 1;
             }
         }
-
+        // предупреждаем, что есть остановленные процессы
         if (has_stopped && !warned_about_stopped_jobs) {
             fprintf(stderr, "There are stopped jobs.\n");
             warned_about_stopped_jobs = 1;
@@ -106,6 +108,7 @@ int builtin_exit(char **args) {
         }
 
         // дополнительно будим остановленные, дабы те обработали СИГХАП
+        // будем после, чтоб остановленыне процессы не успели ничего сделать
         for (Job *job = job_table.head; job != NULL; job = job->next) {
             if (job->state == JOB_STOPPED) {
                 kill(-job->pgid, SIGCONT);
@@ -116,8 +119,9 @@ int builtin_exit(char **args) {
     exit(status);
 }
 
-// запускаем программу
+// запускаем программу вместо шелла
 int builtin_exec(char **args) {
+    // без аргументов ничего не делаем
     if (args[1] == NULL) {
         return 0;
     }
@@ -127,9 +131,9 @@ int builtin_exec(char **args) {
     return status;
 }
 
-// путь
+// получение текущего пути
 int builtin_pwd(char **args) {
-    (void)args;
+    (void)args; // заглушка от предупреждений
     char cwd[1024];
     if (getcwd(cwd, sizeof(cwd)) != NULL) {
         printf("%s\n", cwd);
@@ -139,10 +143,11 @@ int builtin_pwd(char **args) {
     return 1;
 }
 
-// вывод аргументов
+// вывод аргументов через пробел
 int builtin_echo(char **args) {
     int i = 1;
     int flag = 0;
+    // с флагом не добавляем перенос троки в конце
     if (args[1] != NULL && strcmp(args[1], "-n") == 0) {
         ++i;
         flag = 1;
@@ -177,6 +182,7 @@ int builtin_umask(char **args) {
     }
 
     int mask = 0;
+    // переводим 8-ричную запись числа в 10-ю форму
     for (const char *digit = args[1]; *digit != '\0'; ++digit) {
         if (*digit < '0' || *digit > '7') {
             fprintf(stderr, "umask: invalid mask: %s\n", args[1]);
@@ -189,18 +195,19 @@ int builtin_umask(char **args) {
         }
     }
 
-    umask((mode_t)mask);
+    umask((mode_t)mask); // задаём маску
     return 0;
 }
 
-// Удаляем задание из таблицы и отслеживаем его процессы через waitpid
+// Удаляем задание из таблицы и записываем его процессы в откреплённве процессы
 int builtin_disown(char **args) {
-    if (args[2] != NULL) {
+    if (args[1] != NULL && args[2] != NULL) {
         fprintf(stderr, "disown: too many arguments\n");
         return 1;
     }
 
     update_jobs();
+    // без аргументов открепляем текущее
     Job *job = args[1] == NULL ? get_cur_job() : find_job_by_spec(args[1]);
     if (job == NULL) {
         fprintf(stderr, "disown: no such job\n");
@@ -261,34 +268,6 @@ int builtin_jobs(char **args) {
     return 0;
 }
 
-// остановленным процессам ставим состояние RUNNING
-void set_procs_running(Job *j) {
-    if (j == NULL) {
-        return;
-    }
-
-    for (ProcNode *proc = j->proc_list; proc != NULL; proc = proc->next) {
-        if (proc->state == PROC_STOPPED) {
-            proc->state = PROC_RUNNING;
-        }
-    }
-
-    j->state = calc_job_state(j);
-}
-
-// устанавиливаем процессу состояние по пиду
-void set_proc_state_by_pid(pid_t pid, ProcState st) {
-    for (Job *j = job_table.head; j != NULL; j = j->next) {
-        for (ProcNode *proc = j->proc_list; proc != NULL; proc = proc->next) {
-            if (proc->pid == pid) {
-                proc->state = st;
-                j->state = calc_job_state(j);
-                return;
-            }
-        }
-    }
-}
-
 /*Перевод программы на передний план
 Доставем задание из таблицы, отправляем SICCONT,
 передаём терминал, ждём конца, проверяем EXITSTATUS, обновляем таблицу */
@@ -310,7 +289,7 @@ int builtin_fg(char **args) {
     pid_t shell_pgid = getpgrp();
     int has_tty = isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == shell_pgid);
 
-    // если остановлена, будим
+    // если остановлена - будим
     if (job->state == JOB_STOPPED) {
         if (kill(-job->pgid, SIGCONT) < 0) {
             fprintf(stderr, "kill sigcount\n");
@@ -323,6 +302,7 @@ int builtin_fg(char **args) {
     job->state = JOB_RUNNING;
     update_job_pointers();
 
+    // передаём управление терминалом
     if (has_tty) {
         if (tcsetpgrp(STDIN_FILENO, pgid) < 0) {
             fprintf(stderr, "tcsetpgrp\n");
@@ -347,6 +327,7 @@ int builtin_fg(char **args) {
             perror("waitpid");
             break;
         }
+        // изменяем состояние процесса
         if (WIFSTOPPED(status)) {
             set_proc_state_by_pid(w, PROC_STOPPED);
             stopped = 1;
@@ -361,6 +342,7 @@ int builtin_fg(char **args) {
         }
     }
 
+    // возвращаем терминал шеллу
     if (has_tty) {
         if (tcsetpgrp(STDIN_FILENO, shell_pgid) < 0) {
             fprintf(stderr, "mysh: fg: failed to regain terminal control\n");
@@ -368,14 +350,9 @@ int builtin_fg(char **args) {
     }
 
     Job *cur = find_job_by_id(job_id);
-    if (cur != NULL) {
-        if (stopped) {
-            cur->state = calc_job_state(cur);
-            printf("\n[%d]+  Stopped\t\t%s\n", cur->id,
+    if (cur != NULL && stopped) {
+        printf("\n[%d]+  Stopped\t\t%s\n", cur->id,
                 cur->command ? cur->command : "");
-        } else {
-            cur->state = calc_job_state(cur);
-        }
     }
     update_jobs();
     return 0;
@@ -446,6 +423,7 @@ int parse_signame(char *signame) {
 
     return -1;
 }
+
 /*Отправка сигнала
 Парсим имя и отправляем сигнал*/
 int builtin_kill(char **args) {
@@ -457,6 +435,9 @@ int builtin_kill(char **args) {
     int sig = SIGTERM;
     int arg_ind = 1;
 
+    /*kill -s signame pid
+    signame = имя сигнала или его номер
+    ещё можно kill -SIGSTOP или kill -3*/
     if (args[1][0] == '-') {
         if (strcmp(args[1], "-s") == 0) {
             if (args[2] == NULL) {
@@ -483,11 +464,11 @@ int builtin_kill(char **args) {
 
     int status = 0;
 
-    // отправляем всем аргументам либо ища в таблице по %, либо сразу по пиду
+    // отправляем всем аргументам либо ищем в таблице по %, либо сразу по пиду
     for (int i = arg_ind; args[i] != NULL; ++i) {
         char *target = args[i];
 
-        if (target[0] == '%') {
+        if (target[0] == '%') { // отправляем сигнал заданию
             Job *job = find_job_by_spec(target);
             if (job == NULL) {
                 fprintf(stderr, "no such job\n");
@@ -495,20 +476,21 @@ int builtin_kill(char **args) {
                 continue;
             }
 
-            if (is_interactive) {
+            if (is_interactive) { // в интерактивном режиме просто группу
                 if (kill(-job->pgid, sig) < 0) {
                     fprintf(stderr, "kill\n");
                     status = 1;
                 }
-            } else {
+            } else { // в неинтерактивном режиме в ручную, так как у всех пид шелла
                 for (ProcNode *proc = job->proc_list; proc != NULL; proc = proc->next) {
+                    // игнорируем ошибку "нет такого процесса"
                     if (proc->state != PROC_DONE && kill(proc->pid, sig) < 0 && errno != ESRCH) {
                         fprintf(stderr, "kill\n");
                         status = 1;
                     }
                 }
             }
-        } else {
+        } else { // отправляем сигнал процессу
             pid_t pid = (pid_t)atoi(target);
             if (pid == 0 && target[0] != '0') {
                 fprintf(stderr, "args should be process or jobs\n");
@@ -531,7 +513,7 @@ int builtin_kill(char **args) {
 int builtin_wait(char **args) {
     int last_status = 0;
 
-    // аргументов нет - ждём завершения всех хаданий
+    // аргументов нет - ждём завершения всех заданий
     if (args[1] == NULL) {
         while (has_active_jobs()) {
             int status;
@@ -557,7 +539,7 @@ int builtin_wait(char **args) {
     char *target = args[1];
     Job *job = find_job_by_spec(target);
 
-    if (target[0] == '%' || job != NULL) { // поиск в таблице заданий
+    if (target[0] == '%' || job != NULL) { // ждём завершения задания
         if (job == NULL) {
             fprintf(stderr, "no such job\n");
             return 1;
@@ -577,7 +559,7 @@ int builtin_wait(char **args) {
                 p = waitpid(-pgid, &status, WUNTRACED);
             } while (p < 0 && errno == EINTR);
 
-            if (p < 0) {
+            if (p < 0) { // все процессы группы уже завершились
                 break;
             }
 

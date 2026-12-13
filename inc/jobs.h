@@ -64,10 +64,11 @@ Job *find_job_by_id(int id);
 Job *find_job_by_spec(char *spec);
 Job *get_cur_job(void);
 Job *get_prev_job(void);
-Job *get_job_by_ind(int index);
 void update_jobs(void);
 int has_active_jobs(void);
 void update_job_pointers(void);
 int disown_job_processes(Job *job);
 
 void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count, ProcState *proc_states);
+void set_proc_state_by_pid(pid_t pid, ProcState st);
+void set_procs_running(Job *j);

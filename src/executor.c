@@ -143,32 +143,6 @@ int apply_redirections(ExprNode *redirs) {
     return 0;
 }
 
-// Запуск команды. Сначала как встроенная, затем через exec
-void launch_command(ExprNode *node) {
-    if (node == NULL || node->simple.args == NULL || node->simple.args[0] == NULL) {
-        exit(0);
-    }
-    char **args = node->simple.args;
-
-    if (args == NULL || args[0] == NULL) {
-        exit(0);
-    }
-
-    if (apply_redirections(node->simple.redirs) != 0) {
-        exit(1);
-    }
-
-    int builtin_status = execute_builtin(args);
-    if (builtin_status != -1) {
-        exit(builtin_status);
-    }
-
-    execvp(args[0], args);
-    int exec_status = errno == ENOENT ? 127 : 126;
-    fprintf(stderr, "mysh: %s: %s\n", args[0], strerror(errno));
-    exit(exec_status);
-}
-
 // по сути основная функция
 int execute(ExprNode *node, int bg, char *cmd_line) {
     if (node == NULL) {
@@ -231,17 +205,19 @@ int execute_and_or(ExprNode *node, int bg, char *cmd_line) {
 // Собираем все ноды пайплайна в динамические массивы.
 int append_pipeline_command(ExprNode ***cmds, int **pipe_stderr, int *count, int *capacity, ExprNode *command) {
     if (*count == *capacity) {
+        // обновляем емкость
         int new_capacity = *capacity == 0 ? 8 : *capacity * 2;
-        ExprNode **new_cmds = realloc(*cmds, sizeof(**cmds) * (size_t)new_capacity);
+        ExprNode **new_cmds = realloc(*cmds, sizeof(**cmds) * new_capacity);
         if (new_cmds == NULL) {
             return -1;
         }
-        *cmds = new_cmds;
         int *new_pipe_stderr = realloc(*pipe_stderr, sizeof(**pipe_stderr) * (size_t)new_capacity);
         if (new_pipe_stderr == NULL) {
             return -1;
         }
+        *cmds = new_cmds;
         *pipe_stderr = new_pipe_stderr;
+        //  в пайп_ерр все новые значения должны быть 0
         for (int i = *capacity; i < new_capacity; ++i) {
             (*pipe_stderr)[i] = 0;
         }
@@ -251,10 +227,14 @@ int append_pipeline_command(ExprNode ***cmds, int **pipe_stderr, int *count, int
     return 0;
 }
 
+// сборка команд пайплайнов
+// передаем двойные указатели, так как фукнция рекурсивна
 int collect_pipeline(ExprNode *node, ExprNode ***cmds, int **pipe_stderr, int *count, int *capacity) {
     if (node == NULL) {
         return 0;
     }
+
+    // если у текущего узла типп пайплайн, делаем рекурсию
     if (node->type == NODE_PIPELINE && (node->binary.op == OP_PIPE || node->binary.op == OP_PIPE_ERR)) {
         if (collect_pipeline(node->binary.left, cmds, pipe_stderr, count, capacity) != 0) {
             return -1;
@@ -265,9 +245,11 @@ int collect_pipeline(ExprNode *node, ExprNode ***cmds, int **pipe_stderr, int *c
         (*pipe_stderr)[*count - 1] = node->binary.op == OP_PIPE_ERR;
         return collect_pipeline(node->binary.right, cmds, pipe_stderr, count, capacity);
     }
+    // если тип не пайплайн, добавляем команду вв список cmds
     return append_pipeline_command(cmds, pipe_stderr, count, capacity, node);
 }
 
+// завершаем пайплайн
 void terminate_pipeline(pid_t *pids, int count) {
     for (int i = 0; i < count; ++i) {
         kill(pids[i], SIGTERM);
@@ -295,9 +277,10 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
     }
 
     ExprNode **cmds = NULL;
-    int *pipe_stderr = NULL;
-    int count = 0;
+    int *pipe_stderr = NULL; // какая команда соответствует |&
+    int count = 0; // кол-во команд в пайплайне
     int capacity = 0;
+
     if (collect_pipeline(node, &cmds, &pipe_stderr, &count, &capacity) != 0) {
         fprintf(stderr, "mysh: unable to allocate pipeline\n");
         free(cmds);
@@ -310,6 +293,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
         free(pipe_stderr);
         return 0;
     }
+
     if (count == 1) {
         int status = execute(cmds[0], bg, cmd_line);
         free(cmds);
@@ -329,12 +313,14 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
     }
 
     int has_tty = is_interactive && isatty(STDIN_FILENO) && tcgetpgrp(STDIN_FILENO) == getpgrp();
-    int previous_read = -1;
-    int started = 0;
+    int previous_read = -1; // предудыщий канал пайпа
+    int started = 0; // на каком мы ребенке
     pid_t pgid = 0;
-
+    /* на каждой итерации циела перенаправляем вывод в текуший пишуший канал пайпа,
+    ввод в читающий коней предыдущего пайпа и запоминаем читающий конец текущего пайпа*/
     for (int i = 0; i < count; ++i) {
         int current_pipe[2] = {-1, -1};
+        // неудача pipe
         if (i + 1 < count && pipe(current_pipe) < 0) {
             perror("mysh: pipe");
             if (previous_read >= 0) {
@@ -348,7 +334,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
             return 1;
         }
 
-        fflush(NULL);
+        fflush(NULL); // очищаем буферы перед форком
         pid_t pid = fork();
         if (pid < 0) {
             perror("mysh: fork");
@@ -368,6 +354,8 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
             free(pipe_stderr);
             return 1;
         } else if (pid == 0) {
+            /*В интерактивном режиме пгидом становится пид 1-й команды
+            в неинтерактивном - пид шелла*/
             if (is_interactive) {
                 if (i == 0) {
                     pgid = getpid();
@@ -378,69 +366,73 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
             }
 
             set_signals_on_default();
+            // передаём управление терминалом
             if (!bg) {
                 child_take_terminal_control(pgid, has_tty);
             }
-
+            
+            // перенаправляем поток чтения на читающий канал
+            // предыдущего пайпа
             if (previous_read >= 0 && dup2(previous_read, STDIN_FILENO) < 0) {
                 perror("mysh: dup2");
-                _exit(1);
+                exit(1);
             }
+            // перенаправляем вывод в пишуший канал текущего пайпа
             if (current_pipe[1] >= 0 && dup2(current_pipe[1], STDOUT_FILENO) < 0) {
                 perror("mysh: dup2");
-                _exit(1);
+                exit(1);
             }
 
+            // закрываем читающий канал пред пайпа
             if (previous_read >= 0) {
                 close(previous_read);
             }
+            // закрываем читающий и пишущий канал текущего пайпа
             if (current_pipe[0] >= 0) {
                 close(current_pipe[0]);
             }
             if (current_pipe[1] >= 0) {
                 close(current_pipe[1]);
             }
-
+            // вытаскиваем текущую команду
             ExprNode *command = cmds[i];
             if (command == NULL) {
-                _exit(0);
+                exit(0);
             }
-
+            // перенаправления либо симпл, либо сабшелл
             ExprNode *redirs = command->type == NODE_SIMPLE ? command->simple.redirs : command->subshell.redirs;
             if (apply_redirections(redirs) != 0) {
-                _exit(1);
+                exit(1);
             }
-
+            // перенаправляем ошибки туда же, куда перенаправили ввод
             if (i + 1 < count && pipe_stderr[i] && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
                 perror("mysh: dup2");
-                _exit(1);
+                exit(1);
             }
 
+            // выполняем простую команду без форка, так как форк уже сделан
             if (command->type == NODE_SIMPLE) {
                 char **args = command->simple.args;
                 int builtin_status = execute_builtin(args);
                 if (builtin_status != -1) {
-                    fflush(stdout);
-                    fflush(stderr);
-                    _exit(builtin_status);
+                    exit(builtin_status);
                 }
 
                 execvp(args[0], args);
                 int exec_status = errno == ENOENT ? 127 : 126;
                 fprintf(stderr, "mysh: %s: %s\n", args[0], strerror(errno));
-                _exit(exec_status);
+                exit(exec_status);
             }
             if (command->type == NODE_SUBSHELL) {
                 int status = execute(command->subshell.inner, 0, cmd_line);
-                fflush(stdout);
-                fflush(stderr);
-                _exit(status);
+                exit(status);
             }
 
             fprintf(stderr, "mysh: unexpected node type %d in pipeline\n", command->type);
-            _exit(1);
+            exit(1);
         }
 
+        // в интерактивном режие пид группы это пид первого ребёнка, иначе шелл
         if (i == 0) {
             pgid = is_interactive ? pid : getpgrp();
         }
@@ -457,7 +449,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
         }
         previous_read = current_pipe[0];
     }
-
+    
     if (previous_read >= 0) {
         close(previous_read);
     }
@@ -478,14 +470,15 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
 
     int last_status = 0;
     int stopped = 0;
-    int stopped_status = 128 + SIGTSTP;
+    int stopped_status = 128 + SIGTSTP; // нужен, если какой-то процесс остановился
     for (int i = 0; i < count; ++i) {
         int status = 0;
         pid_t waited;
         do {
             waited = waitpid(pids[i], &status, WUNTRACED);
-        } while (waited < 0 && errno == EINTR);  // остановились - пофиг, нам надо закончиться
+        } while (waited < 0 && errno == EINTR);
 
+        // ECHILD - процесс уже завершился
         if (waited < 0) {
             if (errno != ECHILD) {
                 perror("mysh: waitpid");
@@ -513,6 +506,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
     }
 
     restore_terminal_control(has_tty);
+    // если пайплайн остановлен - добавляем его в таблицу jobs
     if (stopped) {
         record_stopped_job(pgid, cmd_line, pids, count, proc_states);
         last_status = stopped_status;
@@ -536,6 +530,8 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     }
     char **args = node->simple.args;
 
+    // вызываем раньше других встроенных, потому что exec заменяет процесс другой программой
+    // не должны исправляться перенаправления, в остальных встроенных они исправляются
     if (bg == 0 && strcmp(args[0], "exec") == 0) {
         if (apply_redirections(node->simple.redirs) != 0) {
             return 1;
@@ -550,6 +546,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
         exit(status);
     }
 
+    // вызываются раньше и не в форке, так как могут менять состояние самого шелла, пример cd, umask
     if (bg == 0 && is_builtin(args[0])) {
         int saved_stdout = dup(STDOUT_FILENO);
         int saved_stdin = dup(STDIN_FILENO);
@@ -580,8 +577,11 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
 
         int status = execute_builtin(args);
 
+        // сбрасываем буферы, чтоб гарантировать, что текст записался полностью
+        // иначе в буферее может остаться текст, который потом выведется в шелле
         fflush(stdout);
         fflush(stderr);
+        // возвращаем перенаправления
         dup2(saved_stdout, STDOUT_FILENO);
         dup2(saved_stdin, STDIN_FILENO);
         dup2(saved_stderr, STDERR_FILENO);
@@ -594,25 +594,29 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     
     int has_tty = is_interactive && isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == getpgrp());
 
-    fflush(NULL);
+    fflush(NULL); // очистка всех буферов, чтобы данные не оказались в обоих процессах
     pid_t pid = fork();
     if (pid < 0) {
         fprintf(stderr, "execute_simple: fork\n");
         exit(1);
     } else if (pid == 0) {
+        // в интерактивном режиме создаем для процесса собственную группу
         if (is_interactive) {
             setpgid(0, 0);
         }
 
         set_signals_on_default();
+        
+        // в неинтерактивном режиме передаём терминал
         if (!bg) {
             child_take_terminal_control(getpgrp(), has_tty);
         }
-
+        /*Сначала передаём терминал, чтобы tcsetpgrp не выдавал
+        ENOTTY из-за того, что SDTIN_FILENO указывает на вывод терминала*/
         if (apply_redirections(node->simple.redirs) != 0) {
             exit(1);
         }
-
+        // проверяем, является ли функция встроенной
         if (bg) {
             int builtin_status = execute_builtin(args);
             if (builtin_status != -1) {
@@ -626,35 +630,41 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
         exit(exec_status);
     }
 
+    // перемещаем дочерний процесс в собственную группу(исключаем гонку)
     if (is_interactive) {
         setpgid(pid, pid);
     }
     
     if (bg) {
+        /*Если терминал запущен в интерактивном режиме, задаём пгидом пид ребёнка
+        иначе пид шелла*/
         pid_t pgid = is_interactive ? pid : getpgrp();
         int job_id = add_job(pgid, cmd_line, &pid, 1);
         printf("[%d] %d\n", job_id, (int)pid);
         return 0;
     }
 
-    int had_tty = has_tty;
-    if (had_tty) {
+    // в шелле тоже передаём управление терминалом дочернему процессу
+    if (has_tty) {
         take_terminal_control(pid);
     }
 
+    // ждём завершения дочернего процесса, игнорируем 
     int status = 0;
     pid_t w;
     do {
         w = waitpid(pid, &status, WUNTRACED);
-    } while (w < 0 && errno == EINTR); // остановились - пофиг, нам надо закончиться
+    } while (w < 0 && errno == EINTR); // при прерывании waitpid продолжаем
 
-    restore_terminal_control(had_tty);
+    // возвращаем терминал шеллу
+    restore_terminal_control(has_tty);
 
     if (w < 0) {
         perror("waitpid");
         return 1;
     }
 
+    // остановленный процесс добавляем в таблицу
     if (WIFSTOPPED(status)) {
         ProcState st = PROC_STOPPED;
         record_stopped_job(pid, cmd_line, &pid, 1, &st);
@@ -678,17 +688,19 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
 
     int has_tty = is_interactive && isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == getpgrp());
 
-    fflush(NULL);
+    fflush(NULL); // очещаем все буферы
     pid_t pid = fork();
     if (pid < 0) {
         perror("pid");
         exit(1);
     } else if (pid == 0) {
+        // задаём пгид пидом ребёнка
         if (is_interactive) {
             setpgid(0, 0);
         }
 
         set_signals_on_default();
+
         if (!bg) {
             child_take_terminal_control(getpgrp(), has_tty);
         }
@@ -699,36 +711,40 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
         int status = execute(node->subshell.inner, 0, cmd_line);
         exit(status);
     }
-    
+    // засовываем ребенка в группу с пгид = пид
     if (is_interactive) {
         setpgid(pid, pid);
     }
 
     if (bg) {
+        // пид дочернего процесса у группы или самого шелла
         pid_t pgid = is_interactive ? pid : getpgrp();
         int job_id = add_job(pgid, cmd_line, &pid, 1);
         printf("[%d] %d\n", job_id, (int)pid);
         return 0;
     }
 
-    int had_tty = has_tty;
-    if (had_tty) {
+    // передаём управление терминалом
+    if (has_tty) {
         take_terminal_control(pid);
     }
 
+    // ожидаем завершения, игнорируя прерывания waitpid
     int status = 0;
     pid_t w;
     do {
         w = waitpid(pid, &status, WUNTRACED);
     } while (w < 0 && errno == EINTR);  // остановились - пофиг, нам надо закончиться
 
-    restore_terminal_control(had_tty);
+    // возвращаем управление терминалом
+    restore_terminal_control(has_tty);
 
     if (w < 0) {
         perror("waitpid");
         return 1;
     }
 
+    // если процесс был остановлен, добавляем задание в таблицу jobs
     if (WIFSTOPPED(status)) {
         ProcState st = PROC_STOPPED;
         record_stopped_job(pid, cmd_line, &pid, 1, &st);

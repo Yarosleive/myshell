@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <sys/wait.h>
 
+// определяем состояние задания по его процессам
 JobState calc_job_state(Job *j) {
     if (j == NULL || j->proc_list == NULL) {
         return JOB_DONE;
@@ -15,6 +16,8 @@ JobState calc_job_state(Job *j) {
     int all_done = 1;
     ProcNode *proc = j->proc_list;
     while (proc != NULL) {
+        /*Если хотя бы 1 процесс остановлен, остановлено всё задание
+        Если хотя бы 1 процесс выполняется, выполняется всё задание*/
         if (proc->state == PROC_STOPPED) {
             return JOB_STOPPED;
         } else if (proc->state == PROC_RUNNING) {
@@ -22,6 +25,7 @@ JobState calc_job_state(Job *j) {
         }
         proc = proc->next;
     }
+    // все процессы завершены - завершено задание
     return all_done ? JOB_DONE : JOB_RUNNING;
 }
 
@@ -48,7 +52,7 @@ ProcNode *make_proc_list(pid_t pids[], int len) {
     return new;
 }
 
-// Очизаем список процессов
+// Очищаем список процессов
 void free_proc_list(ProcNode *proc) {
     ProcNode *prev = NULL;
     ProcNode *cur = proc;
@@ -59,6 +63,7 @@ void free_proc_list(ProcNode *proc) {
     }
 }
 
+// создаем задание, передавая номер, пгид, пиды процессов, длину и текст команды
 Job *make_job(int id, pid_t pgid, pid_t pids[], int len, const char *command) {
     Job *new = malloc(sizeof(Job));
     new->id = id;
@@ -72,6 +77,7 @@ Job *make_job(int id, pid_t pgid, pid_t pids[], int len, const char *command) {
     return new;
 }
 
+// очищаем задание
 void free_job(Job *j) {
     if (j == NULL) {
         return;
@@ -81,7 +87,7 @@ void free_job(Job *j) {
     free(j);
 }
 
-// инициализируем таблицу
+// инициализируем таблицу и список отделённых заданий
 void init_jobs() {
     DisownedProc *disowned = disowned_procs;
     while (disowned != NULL) {
@@ -107,6 +113,7 @@ int disown_job_processes(Job *job) {
     DisownedProc *new_procs = NULL;
     // записываем процессы отделяемого задания в список единый
     for (ProcNode *proc = job->proc_list; proc != NULL; proc = proc->next) {
+        // если процесс уже завершён - добавлять его не надо
         if (proc->state == PROC_DONE) {
             continue;
         }
@@ -143,21 +150,21 @@ int disown_job_processes(Job *job) {
     return 0;
 }
 
-/* Забираем завершившиеся процессы отделённых заданий
-Дефолтное ожидание заврещения процессов и всё*/
+// ждём завершившиеся процессы отделённых заданий
 void update_disowned_processes(void) {
     DisownedProc *prev = NULL;
     DisownedProc *cur = disowned_procs;
-
     while (cur != NULL) {
+        // ждем процесс
         int status;
         pid_t pid;
         do {
             pid = waitpid(cur->pid, &status, WNOHANG);
         } while (pid < 0 && errno == EINTR);
-
         if ((pid > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) || (pid < 0 && errno == ECHILD)) {
+            // процесс завершился сам или по сигналу, либо был завершён до
             DisownedProc *next = cur->next;
+            // сдвигаем прек либо некст прева
             if (prev == NULL) {
                 disowned_procs = next;
             } else {
@@ -166,6 +173,7 @@ void update_disowned_processes(void) {
             free(cur);
             cur = next;
         } else {
+            // процесс не завершился - проверяем остальные
             prev = cur;
             cur = cur->next;
         }
@@ -197,16 +205,20 @@ int add_job(pid_t pgid, const char *command, pid_t pids[], int len) {
 void remove_job_by_id(int id) {
     Job *prev = NULL;
     Job *cur = job_table.head;
+    // ищем работу по айди
     while (cur != NULL && cur->id != id) {
         prev = cur;
         cur = cur->next;
     }
 
+    // не нашли, просто выходим
     if (cur == NULL || cur->id != id) {
         return;
     }
 
+    // удаление задания
     if (prev != NULL) {
+        // меняем указатели предыдущего задания в списка
         prev->next = cur->next;
         if (cur == job_table.tail) {
             job_table.tail = prev;
@@ -224,7 +236,7 @@ void remove_job_by_id(int id) {
     update_job_pointers();
 }
 
-// обновляем текущее и предыдущее задания
+// обновляем текущее и предыдущее задания(%+ и %-)
 void update_job_pointers(void) {
     Job *new_cur = NULL;
     Job *new_prev = NULL;
@@ -250,7 +262,7 @@ Job *find_job_by_id(int id) {
     return cur;
 }
 
-// поиск по имени
+// поиск по %id
 Job *find_job_by_spec(char *spec) {
     if (spec == NULL) {
         return get_cur_job();
@@ -267,6 +279,7 @@ Job *find_job_by_spec(char *spec) {
     return find_job_by_id(id);
 }
 
+// получить текущее задание (%+)
 Job *get_cur_job(void) {
     if (current_job == NULL || current_job->state == JOB_DONE) {
         update_job_pointers();
@@ -274,29 +287,12 @@ Job *get_cur_job(void) {
     return current_job;
 }
 
+// получить предыдущее задание (%-)
 Job *get_prev_job(void) {
     if (previous_job == NULL || previous_job->state == JOB_DONE) {
         update_job_pointers();
     }
     return previous_job;
-}
-
-Job *get_job_by_ind(int index) {
-    if (index < 0 || index >= job_table.size) {
-        return NULL;
-    }
-
-    Job *cur = job_table.head;
-    while (cur != NULL && index > 0) {
-        cur = cur->next;
-        --index;
-    }
-
-    if (cur == NULL || cur->state == JOB_DONE) {
-        return NULL;
-    }
-
-    return cur;
 }
 
 void update_job_proc_list(Job *j) {
@@ -337,16 +333,18 @@ void update_jobs(void) {
     Job *cur = job_table.head;
     while (cur != NULL) {
         Job *next = cur->next;
+        // обновляем состояния процессов задания
         if (cur->state != JOB_DONE) {
             update_job_proc_list(cur);
         }
-
+        // если задание закончилось - удаляем
         if (cur->state == JOB_DONE) {
             remove_job_by_id(cur->id);
         }
         cur = next;
     }
 
+    // обновляем отделённые процессы и текущее и предыдущее задания
     update_disowned_processes();
     update_job_pointers();
 }
@@ -380,5 +378,33 @@ void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count
         job->state = JOB_STOPPED;
         update_job_pointers();
         printf("\n[%d]+  Stopped\t\t%s\n", job->id, job->command);
+    }
+}
+
+// остановленным процессам ставим состояние RUNNING
+void set_procs_running(Job *j) {
+    if (j == NULL) {
+        return;
+    }
+
+    for (ProcNode *proc = j->proc_list; proc != NULL; proc = proc->next) {
+        if (proc->state == PROC_STOPPED) {
+            proc->state = PROC_RUNNING;
+        }
+    }
+
+    j->state = calc_job_state(j);
+}
+
+// устанавиливаем процессу состояние по пиду
+void set_proc_state_by_pid(pid_t pid, ProcState st) {
+    for (Job *j = job_table.head; j != NULL; j = j->next) {
+        for (ProcNode *proc = j->proc_list; proc != NULL; proc = proc->next) {
+            if (proc->pid == pid) {
+                proc->state = st;
+                j->state = calc_job_state(j);
+                return;
+            }
+        }
     }
 }

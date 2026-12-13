@@ -1,1 +1,2 @@
-inside-subshell pwd
+inside-subshell
+/Users/yaroslav/Desktop/MSU/semestr3/myshell
