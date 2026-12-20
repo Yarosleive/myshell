@@ -3,8 +3,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <unistd.h>
+#include <errno.h>
 
 #define INIT_VAR_TABLE_SIZE 32
+
+VarTable vars;
 
 uint64_t hash(const char *s) { // djb2a
     uint64_t h = 5381ULL;
@@ -100,7 +104,7 @@ int var_name_is_ok(char *name) {
         return 0;
     }
     int len = strlen(name);
-    if (!isalpha(name[0])) {
+    if (!isalpha(name[0]) && name[0] != '_') {
         return 0;
     }
     for (int i = 1; i < len; ++i) {
@@ -123,10 +127,10 @@ char *get_var_value(char *name) {
     return NULL;
 }
 
-// -1 - name error, 0 - added new var, 1 - modified existing var
+// -1 - name error, 0 - added new var or modified existing var
 int set_var_value(char *name, char *value) {
     if (!var_name_is_ok(name)) {
-        fprintf(stderr, "Error: incorrect variable name. Should contain [A-Za-z][A-Za-z0-9]* only\n");
+        fprintf(stderr, "Error: incorrect variable name. Should contain [A-Za-z_][A-Za-z0-9_]* only\n");
         return -1;
     }
     int ind = hash(name) % vars.capacity;
@@ -136,7 +140,7 @@ int set_var_value(char *name, char *value) {
         if (strcmp(name, cur->name) == 0) {
             free(cur->value);
             cur->value = strdup(value);
-            return 1;
+            return 0;
         }
         prev = cur;
         cur = cur->next;
@@ -253,6 +257,7 @@ char **build_envp(void) {
         VarNode *cur = vars.buckets[i];
         while (cur != NULL) {
             if (cur->exported == 0) {
+                cur = cur->next;
                 continue;
             }
             size_t name_len = strlen(cur->name);
@@ -260,7 +265,7 @@ char **build_envp(void) {
             char *entry = malloc(name_len + val_len + 2); // '=' и '\0'
             if (entry == NULL) {
                 perror("malloc");
-                for (size_t j = 0; j < idx; ++j) {
+                for (int j = 0; j < idx; ++j) {
                     free(envp[j]);
                 }
                 free(envp);
@@ -286,4 +291,15 @@ void free_envp(char **envp) {
         free(envp[i]);
     }
     free(envp);
+}
+
+// Запускает команду с переданным окружением, сохраняя старое при ошибке.
+int exec_with_env(char *file, char **argv, char **envp) {
+    char **old_env = environ;
+    environ = envp;
+    execvp(file, argv);
+    int saved_errno = errno;
+    environ = old_env;
+    errno = saved_errno;
+    return -1;
 }

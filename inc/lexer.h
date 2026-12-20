@@ -14,7 +14,7 @@ Tokenlist tokenize(Lexer *lexer);
 Lexer make_lexer(const char *input);
 
 Token next_token(Lexer *lexer);
-char *read_quote(Lexer *lexer);
+char *read_quote(Lexer *lexer, SegmentMode *out_mode);
 Token read_word(Lexer *lexer);
 Token read_operator(Lexer *lexer);
 

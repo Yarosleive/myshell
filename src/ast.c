@@ -11,27 +11,84 @@
 #include "executor.h"
 #include "ast.h"
 
+const char *seg_mode_name(SegmentMode mode) {
+    switch (mode) {
+        case SEG_SINGLE:
+            return "SINGLE";
+        case SEG_DOUBLE:
+            return "DOUBLE";
+        case SEG_NONE:
+            return "NONE";
+        default:
+            return "NONE";
+    }
+}
+
+const char *word_expr_text(const WordExpr *w) {
+    if (!w) {
+        return "NULL";
+    }
+    
+    if (w->value) {
+        return w->value;
+    }
+    if (w->seg_len == 0) {
+        return "";
+    }
+    return "<segs>";
+}
+
+void free_word_expr(WordExpr *w) {
+    if (!w) return;
+    if (w->segs) {
+        for (int i = 0; i < w->seg_len; ++i) {
+            free(w->segs[i].text);
+            w->segs[i].text = NULL;
+            w->segs[i].length = 0;
+        }
+        free(w->segs);
+        w->segs = NULL;
+    }
+    w->seg_len = 0;
+    free(w->value);
+    w->value = NULL;
+}
+
 const char *binary_op_name(OpType op) {
     switch (op) {
-        case OP_OR_IF: return "||";
-        case OP_AND_IF: return "&&";
-        case OP_SEMICOLON: return ";";
-        case OP_PIPE: return "|";
-        case OP_PIPE_ERR: return "|&";
-        case OP_AMPERSAND: return "&";
-        default: return "?";
+        case OP_OR_IF:
+            return "||";
+        case OP_AND_IF:
+            return "&&";
+        case OP_SEMICOLON:
+            return ";";
+        case OP_PIPE:
+            return "|";
+        case OP_PIPE_ERR:
+            return "|&";
+        case OP_AMPERSAND:
+            return "&";
+        default:
+            return "?";
     }
 }
 
 const char *redir_op_name(RedirOp op) {
     switch (op) {
-        case REDIR_LESS: return "<";
-        case REDIR_GREATER: return ">";
-        case REDIR_GG: return ">>";
-        case REDIR_LESS_GREATER: return "<>";
-        case REDIR_AMPERSAND_GREATER: return "&>";
-        case REDIR_AMPERSAND_GG: return "&>>";
-        default: return "?";
+        case REDIR_LESS:
+            return "<";
+        case REDIR_GREATER:
+            return ">";
+        case REDIR_GG:
+            return ">>";
+        case REDIR_LESS_GREATER:
+            return "<>";
+        case REDIR_AMPERSAND_GREATER:
+            return "&>";
+        case REDIR_AMPERSAND_GG:
+            return "&>>";
+        default:
+            return "?";
     }
 }
 
@@ -64,10 +121,19 @@ void print_ast(ExprNode *node, int indent) {
         case NODE_SIMPLE:
             printf("NODE_SIMPLE (argc: %d)\n", node->simple.argc);
             for (int i = 0; i < node->simple.argc; i++) {
+                WordExpr *arg = &node->simple.args[i];
                 for (int j = 0; j <= indent; j++) {
                     printf("  ");
                 }
-                printf("arg[%d]: \"%s\"\n", i, node->simple.args[i]);
+                printf("arg[%d]: \"%s\" (segs: %d)\n", i, word_expr_text(arg), arg->seg_len);
+                for (int s = 0; s < arg->seg_len; ++s) {
+                    for (int j = 0; j <= indent + 1; j++) {
+                        printf("  ");
+                    }
+                    printf("[%s] \"%s\"\n",
+                           seg_mode_name(arg->segs[s].mode),
+                           arg->segs[s].text ? arg->segs[s].text : "");
+                }
             }
             if (node->simple.redirs) {
                 for (int j = 0; j <= indent; j++) {
@@ -79,10 +145,25 @@ void print_ast(ExprNode *node, int indent) {
             break;
 
         case NODE_REDIR:
-            printf("NODE_REDIR (op: %s, file: \"%s\")\n", redir_op_name(node->redir.op), node->redir.fname ? node->redir.fname : "NULL");
+            printf("NODE_REDIR (op: %s, file: \"%s\")\n",
+                   redir_op_name(node->redir.op),
+                   word_expr_text(&node->redir.fname));
             if (node->redir.next) {
                 print_ast(node->redir.next, indent);
             }
+            break;
+
+        case NODE_GROUP:
+            printf("NODE_GROUP\n");
+            print_ast(node->group.inner, indent + 1);
+            if (node->group.redirs) {
+                print_ast(node->group.redirs, indent + 1);
+            }
+            break;
+
+        case NODE_NOT:
+            printf("NODE_NOT\n");
+            print_ast(node->not_expr.inner, indent + 1);
             break;
 
         case NODE_SUBSHELL:
@@ -90,7 +171,6 @@ void print_ast(ExprNode *node, int indent) {
             for (int j = 0; j <= indent; j++) {
                 printf("  ");
             }
-                
             printf("Inner AST:\n");
             print_ast(node->subshell.inner, indent + 2);
             if (node->subshell.redirs) {
@@ -103,7 +183,9 @@ void print_ast(ExprNode *node, int indent) {
             break;
 
         case NODE_ARG:
-            printf("NODE_ARG\n");
+            printf("NODE_ARG: \"%s\" (segs: %d)\n",
+                   word_expr_text(&node->word.word),
+                   node->word.word.seg_len);
             break;
 
         default:
@@ -123,21 +205,30 @@ void free_ast(ExprNode *node) {
             break;
         case NODE_SIMPLE:
             free_ast(node->simple.redirs);
-            for (int i = 0; i < node->simple.argc; ++i) {
-                free(node->simple.args[i]);
+            if (node->simple.args) {
+                for (int i = 0; i < node->simple.argc; ++i) {
+                    free_word_expr(&node->simple.args[i]);
+                }
+                free(node->simple.args);
             }
-            free(node->simple.args);\
             break;
         case NODE_REDIR:
             free_ast(node->redir.next);
-            free(node->redir.fname);
+            free_word_expr(&node->redir.fname);
+            break;
+        case NODE_GROUP:
+            free_ast(node->group.inner);
+            free_ast(node->group.redirs);
             break;
         case NODE_SUBSHELL:
             free_ast(node->subshell.inner);
             free_ast(node->subshell.redirs);
             break;
         case NODE_ARG:
-            free(node->word.value);
+            free_word_expr(&node->word.word);
+            break;
+        case NODE_NOT:
+            free_ast(node->not_expr.inner);
             break;
     }
     free(node);

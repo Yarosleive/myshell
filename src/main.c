@@ -14,6 +14,7 @@
 #include "executor.h"
 #include "jobs.h"
 #include "ast.h"
+#include "vars.h"
 #include "builtins.h"
 
 #define MAX_LINE 2048
@@ -221,6 +222,68 @@ void init_shell() {
 }
 
 // нужно ли продолжать ввод при законченной строке: возвращает 0 - нет, 1 - да
+// Считает открытые группы только в позиции команды.
+static int open_group_depth(const char *line) {
+    int depth = 0;
+    int command_start = 1;
+    for (int i = 0; line[i] != '\0'; ) {
+        char c = line[i];
+        if (c == '\n') {
+            command_start = 1;
+            ++i;
+            continue;
+        }
+        if (isspace((unsigned char)c)) {
+            ++i;
+            continue;
+        }
+        if (c == '#') {
+            while (line[i] && line[i] != '\n') {
+                ++i;
+            }
+            continue;
+        }
+        if (strchr("|&;()<>", c)) {
+            command_start = strchr("|&;(", c) != NULL;
+            ++i;
+            continue;
+        }
+        int start = i;
+        while (line[i] && !isspace((unsigned char)line[i]) && !strchr("|&;()<>", line[i])) {
+            if (line[i] == '\\' && line[i + 1]) {
+                i += 2;
+            } else if (line[i] == '\'' || line[i] == '"') {
+                char quote = line[i++];
+                while (line[i] && line[i] != quote) {
+                    if (quote == '"' && line[i] == '\\' && line[i + 1]) {
+                        ++i;
+                    }
+                    ++i;
+                }
+                if (line[i]) {
+                    ++i;
+                }
+            } else {
+                ++i;
+            }
+        }
+        if (command_start && i - start == 1) {
+            if (line[start] == '{') {
+                ++depth;
+                continue;
+            }
+            if (line[start] == '}' && depth > 0) {
+                --depth;
+            }
+            if (line[start] == '!') {
+                continue;
+            }
+        }
+        command_start = 0;
+    }
+    return depth;
+}
+
 int continue_line(char *line) {
     size_t len = strlen(line);
     char quote = '\0'; // кавычка
@@ -243,7 +306,14 @@ int continue_line(char *line) {
         }
         // '#' в самом начале или после пробела/одного из символов
         if (c == '#' && (i == 0 || isspace(line[i - 1]) || strchr("|&;()<>\n", line[i - 1]) != NULL)) {
-            break;
+            while (i < len && line[i] != '\n') {
+                ++i;
+            }
+            if (i == len) {
+                break;
+            }
+            last_is_operator = 0;
+            continue;
         }
         if (c == '\\') { // обратный слэш вне кавычек
             if (i + 1 < len && line[i + 1] == '\n') { // экранируем перенос строки
@@ -306,7 +376,7 @@ int continue_line(char *line) {
         }
     }
 
-    if (quote != '\0' || paren_depth > 0) { // не закончена строка в кавычках или скобка не закрыта
+    if (quote != '\0' || paren_depth > 0 || open_group_depth(line) > 0) { // не закончена строка в кавычках или скобка не закрыта
         return 1;
     }
     // обработка незаконченного оператора в конце
@@ -407,7 +477,7 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
     if (parser.has_error || ast == NULL) {
         free_tokenlist(&tokens);
         free(cmd_line_copy);
-        return 2;
+        return parser.has_error ? 2 : 0;
     }
 
     if (dump_ast) {
@@ -522,6 +592,8 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    init_var_table();
+    load_env();
     shell_process_pid = getpid(); // запоминаем пид шелла
     // интерактивность
     if (cmd_to_run != NULL || dump_tokens || dump_ast) {

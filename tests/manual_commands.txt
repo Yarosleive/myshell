@@ -162,3 +162,187 @@ wait
 
 # End marker for the whole interactive test batch.
 echo all-manual-tests-finished
+
+# Variables: set, update, unset, export and invalid arguments.
+# Run from the project root in mysh. Each Expected line describes the next commands.
+
+# Expected: hello, then 0 for a successful update, then world.
+set MYSH_TEST_VAR hello
+echo $MYSH_TEST_VAR
+set MYSH_TEST_VAR world
+echo $?
+echo $MYSH_TEST_VAR
+
+# Expected: an empty line after unset.
+unset MYSH_TEST_VAR
+echo "$MYSH_TEST_VAR"
+
+# Expected: underscore at the start of a name works.
+set _MYSH_TEST_VAR underscore
+echo $_MYSH_TEST_VAR
+unset _MYSH_TEST_VAR
+
+# Expected: one argument containing spaces in quotes, three without quotes.
+set MYSH_TEST_VAR "one two three"
+printf '<%s>\n' "$MYSH_TEST_VAR"
+printf '<%s>\n' $MYSH_TEST_VAR
+
+# Expected: <>, then start end with the unquoted missing variable removed.
+printf '<%s>\n' "$MYSH_MISSING_VAR"
+echo start $MYSH_MISSING_VAR end
+
+# Expected: literal $MYSH_TEST_VAR twice, then a backslash followed by the value.
+echo \$MYSH_TEST_VAR
+echo "\$MYSH_TEST_VAR"
+echo \\$MYSH_TEST_VAR
+
+# Expected: the child does not see this variable before export, then sees child-value.
+set MYSH_EXPORT_TEST child-value
+sh -c 'printf "<%s>\n" "$MYSH_EXPORT_TEST"'
+export MYSH_EXPORT_TEST
+sh -c 'printf "<%s>\n" "$MYSH_EXPORT_TEST"'
+
+# Expected: the child sees the new value after set, then an empty value after unset.
+set MYSH_EXPORT_TEST updated-value
+sh -c 'printf "<%s>\n" "$MYSH_EXPORT_TEST"'
+unset MYSH_EXPORT_TEST
+sh -c 'printf "<%s>\n" "$MYSH_EXPORT_TEST"'
+
+# Expected: exec receives the exported value in a subshell.
+set MYSH_EXEC_TEST exec-value
+export MYSH_EXEC_TEST
+(exec sh -c 'echo "$MYSH_EXEC_TEST"')
+unset MYSH_EXEC_TEST
+
+# Expected: each invalid set prints a diagnostic and then 1.
+set
+echo $?
+set MYSH_TEST_VAR
+echo $?
+set MYSH_TEST_VAR one two
+echo $?
+set 9BAD value
+echo $?
+set BAD-NAME value
+echo $?
+
+# Expected: unset rejects missing, extra and invalid names with status 1.
+unset
+echo $?
+unset MYSH_TEST_VAR extra
+echo $?
+unset 9BAD
+echo $?
+
+# Expected: export rejects missing, extra and invalid names with status 1.
+export
+echo $?
+export MYSH_TEST_VAR extra
+echo $?
+export BAD-NAME
+echo $?
+
+# Expected: the shell still works after invalid input.
+unset MYSH_TEST_VAR
+echo variables-tests-finished
+
+# test: string and number comparisons. Expected statuses: 0, 1, 0, 0.
+test -z ""
+echo $?
+test -n ""
+echo $?
+test hello = hello
+echo $?
+test 3 -lt 10
+echo $?
+
+# File tests. Expected: 0 for the current directory, 1 for a missing file.
+test -d .
+echo $?
+test -e tests/mysh_missing_test_file
+echo $?
+
+# Invalid expressions. Expected: a diagnostic and status 2 each time.
+test -f
+echo $?
+test 3 -lt nope
+echo $?
+test a = b extra
+echo $?
+
+# Negative numbers should return 0. Current implementation returns 2.
+test -3 -lt 0
+echo $?
+
+# Groups: run these commands in mysh from the project root.
+
+# Expected: one, then two.
+{ echo one; echo two; }
+
+# Expected: nested, then outer.
+{ { echo nested; }; echo outer; }
+
+# Expected: multiline-one, then multiline-two.
+{
+echo multiline-one
+echo multiline-two
+}
+
+# Expected: the variable remains set in the current shell.
+{ set MYSH_GROUP_VAR inside; }
+echo $MYSH_GROUP_VAR
+unset MYSH_GROUP_VAR
+
+# Expected: the subshell changes its own variable only.
+set MYSH_GROUP_VAR parent
+(set MYSH_GROUP_VAR child; echo $MYSH_GROUP_VAR)
+echo $MYSH_GROUP_VAR
+unset MYSH_GROUP_VAR
+
+# Expected: first and second are written to the file, then printed by cat.
+{ echo first; echo second; } > tests/manual_group_output.txt
+cat tests/manual_group_output.txt
+
+# Expected: the terminal shows after-group, then the file contents.
+{ echo redirected; } > tests/manual_group_output.txt
+echo after-group
+cat tests/manual_group_output.txt
+
+# Expected: HELLO from the group through a pipeline.
+{ echo hello; } | tr a-z A-Z
+
+# Expected: HELLO from a group reading the pipeline.
+echo hello | { tr a-z A-Z; }
+
+# Expected: both lines go through the pipe.
+{ sh -c 'echo stdout; echo stderr >&2'; } |& cat
+
+# Expected: 1 for the failed group, then 0 after negation.
+{ false; }
+echo $?
+! { false; }
+echo $?
+
+# Expected: fallback, then success.
+{ false; } || echo fallback
+{ true; } && echo success
+
+# Expected: background, then parent. A job number may also be printed.
+set MYSH_GROUP_VAR parent
+{ set MYSH_GROUP_VAR child; echo background; } &
+wait
+echo $MYSH_GROUP_VAR
+unset MYSH_GROUP_VAR
+
+# Expected: braces are ordinary arguments here.
+echo { }
+echo "{" "}"
+
+# Expected: syntax error and status 2. Use -c so the interactive shell does not wait for more input.
+./main -c '{ echo missing-separator }' || echo $?
+
+# Expected: syntax error and status 2 for an unclosed group.
+./main -c '{ echo unclosed;' || echo $?
+
+# Expected: the shell continues after the checks.
+echo group-tests-finished

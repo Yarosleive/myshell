@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <ctype.h>
 #include "vars.h"
 
 extern int is_interactive;
@@ -39,6 +40,7 @@ Builtin builtins[] = {
     {"set", builtin_set},
     {"unset", builtin_unset},
     {"export", builtin_export},
+    {"test", builtin_test},
     {NULL, NULL}
 };
 
@@ -136,7 +138,14 @@ int builtin_exec(char **args) {
     if (args[1] == NULL) {
         return 0;
     }
-    execvp(args[1], &args[1]);
+    char **envp = build_envp();
+    if (envp == NULL) {
+        return 1;
+    }
+    exec_with_env(args[1], &args[1], envp);
+    int saved_errno = errno;
+    free_envp(envp);
+    errno = saved_errno;
     int status = errno == ENOENT ? 127 : 126;
     fprintf(stderr, "mysh: exec: %s: %s\n", args[1], strerror(errno));
     return status;
@@ -686,13 +695,15 @@ int builtin_wait(char **args) {
     return last_status;
 }
 
+
+
 int builtin_set(char **args) {
     if (args[1] == NULL || args[2] == NULL || args[3] != NULL) {
         fprintf(stderr, "Should be 2 args: set name value\n");
         return 1;
     }
     if (var_name_is_ok(args[1]) == 0) {
-        fprintf(stderr, "Wrong var name: [A-Za-z][A-Za-z0-9]*");
+        fprintf(stderr, "Wrong var name: [A-Za-z_][A-Za-z0-9_]*\n");
         return 1;
     }
     return set_var_value(args[1], args[2]);
@@ -704,7 +715,7 @@ int builtin_unset(char **args) {
         return 1;
     }
     if (var_name_is_ok(args[1]) == 0) {
-        fprintf(stderr, "Wrong var name: [A-Za-z][A-Za-z0-9]*");
+        fprintf(stderr, "Wrong var name: [A-Za-z_][A-Za-z0-9_]*\n");
         return 1;
     }
     return delete_var(args[1]);
@@ -716,8 +727,168 @@ int builtin_export(char **args) {
         return 1;
     }
     if (var_name_is_ok(args[1]) == 0) {
-        fprintf(stderr, "Wrong var name: [A-Za-z][A-Za-z0-9]*");
+        fprintf(stderr, "Wrong var name: [A-Za-z_][A-Za-z0-9_]*\n");
         return 1;
     }
     return set_var_exported(args[1]);
+}
+
+int is_file_op(char *op) {
+    return strcmp(op, "-e") == 0 || strcmp(op, "-f") == 0 ||
+            strcmp(op, "-d") == 0 || strcmp(op, "-r") == 0 ||
+            strcmp(op, "-w") == 0 || strcmp(op, "-x") == 0;
+}
+
+int is_line_op(char *op) {
+    return strcmp(op, "-z") == 0 || strcmp(op, "-n") == 0 ||
+            strcmp(op, "=") == 0 || strcmp(op, "!=") == 0;
+}
+
+int is_num_op(char *op) {
+    return strcmp(op, "-eq") == 0 || strcmp(op, "-ne") == 0 ||
+            strcmp(op, "-lt") == 0 || strcmp(op, "-le") == 0 ||
+            strcmp(op, "-gt") == 0 || strcmp(op, "-ge") == 0;
+}
+
+int is_num(char *arg) {
+    if (arg == NULL) {
+        return 0;
+    }
+    if (arg[0] == '-' || arg[0] == '+') {
+        ++arg;
+    }
+    int len = strlen(arg);
+    if (len == 0) {
+        return 0;
+    }
+    for (int i = 0; i < len; ++ i) {
+        if (!isdigit(arg[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int is_neg_op(char *op) {
+    return strcmp(op, "!") == 0;
+}
+
+int builtin_test(char **args) {
+    if (!args || args[1] == NULL) { // пустое выражение считаем ложным
+        return 1;
+    }
+
+    int neg = is_neg_op(args[1]);
+    int ind = neg ? 2 : 1;
+
+    if (args[ind] == NULL) {
+        fprintf(stderr, "test: missing argument\n");
+        return 2;
+    }
+
+    if (args[ind + 1] == NULL) {
+        if (is_file_op(args[ind]) || is_line_op(args[ind]) || is_num_op(args[ind])) {
+            fprintf(stderr, "test: missing operand after %s\n", args[ind]);
+            return 2;
+        }
+        // test word - 0, test ! word - 1
+        int non_empty = args[ind][0] != '\0';
+        return (neg ? !non_empty : non_empty) ? 0 : 1;
+    }
+
+    if (is_file_op(args[ind])) {
+        if (args[ind + 2] != NULL) {
+            fprintf(stderr, "test: too many arguments\n");
+            return 2;
+        }
+        char *path = args[ind + 1];
+        struct stat st;
+        if (strcmp(args[ind], "-e") == 0) {
+            int ok = (stat(path, &st) == 0);
+            return (neg ? !ok : ok) ? 0 : 1;
+        } else if (strcmp(args[ind], "-f") == 0) {
+            int ok = (stat(path, &st) == 0 && S_ISREG(st.st_mode));
+            return (neg ? !ok : ok) ? 0 : 1;
+        } else if (strcmp(args[ind], "-d") == 0) {
+            int ok = (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+            return (neg ? !ok : ok) ? 0 : 1;
+        } else if (strcmp(args[ind], "-r") == 0) {
+            int ok = (access(path, R_OK) == 0);
+            return (neg ? !ok : ok) ? 0 : 1;
+        } else if (strcmp(args[ind], "-w") == 0) {
+            int ok = (access(path, W_OK) == 0);
+            return (neg ? !ok : ok) ? 0 : 1;
+        } else if (strcmp(args[ind], "-x") == 0) {
+            int ok = (access(path, X_OK) == 0);
+            return (neg ? !ok : ok) ? 0 : 1;
+        }
+    } else if (is_line_op(args[ind])) {
+        if (args[ind + 2] != NULL) {
+            fprintf(stderr, "test: too many arguments\n");
+            return 2;
+        }
+        char *line = args[ind + 1];
+        if (strcmp(args[ind], "-z") == 0) {
+            int ok = (line[0] == '\0');
+            return (neg ? !ok : ok) ? 0 : 1;
+        } else if (strcmp(args[ind], "-n") == 0) {
+            int ok = (line[0] != '\0');
+            return (neg ? !ok : ok) ? 0 : 1;
+        }
+        fprintf(stderr, "test: %s: unary operator expected\n", args[ind]);
+        return 2;
+    } else if (args[ind + 2] == NULL) {
+        fprintf(stderr, "test: missing operand after %s\n", args[ind + 1]);
+        return 2;
+    } else if (is_line_op(args[ind + 1])) {
+        if (args[ind + 3] != NULL) {
+            fprintf(stderr, "test: too many arguments\n");
+            return 2;
+        }
+        char *line1 = args[ind];
+        char *line2 = args[ind + 2];
+        if (strcmp(args[ind + 1], "=") == 0) {
+            int ok = (strcmp(line1, line2) == 0);
+            return (neg ? !ok : ok) ? 0 : 1;
+        } else if (strcmp(args[ind + 1], "!=") == 0) {
+            int ok = (strcmp(line1, line2) != 0);
+            return (neg ? !ok : ok) ? 0 : 1;
+        }
+        fprintf(stderr, "test: %s: binary operator expected\n", args[ind + 1]);
+        return 2;
+    } else if (is_num_op(args[ind + 1])) {
+        if (args[ind + 3] != NULL) {
+            fprintf(stderr, "test: too many arguments\n");
+            return 2;
+        }
+        if (is_num(args[ind]) == 0 || is_num(args[ind + 2]) == 0) {
+            fprintf(stderr, "test: not num operands for num operation\n");
+            return 2;
+        }
+        int n1 = atoi(args[ind]);
+        int n2 = atoi(args[ind + 2]);
+
+        int ok = 0;
+        if (strcmp(args[ind + 1], "-eq") == 0) {
+            ok = (n1 == n2);
+        } else if (strcmp(args[ind + 1], "-ne") == 0) {
+            ok = (n1 != n2);
+        } else if (strcmp(args[ind + 1], "-lt") == 0) {
+            ok = (n1 < n2);
+        } else if (strcmp(args[ind + 1], "-le") == 0) {
+            ok = (n1 <= n2);
+        } else if (strcmp(args[ind + 1], "-gt") == 0) {
+            ok = (n1 > n2);
+        } else if (strcmp(args[ind + 1], "-ge") == 0) {
+            ok = (n1 >= n2);
+        }
+        return (neg ? !ok : ok) ? 0 : 1;
+    }
+
+    if (args[ind + 2] != NULL && args[ind + 3] != NULL) {
+        fprintf(stderr, "test: too many arguments\n");
+    } else {
+        fprintf(stderr, "test: invalid expression\n");
+    }
+    return 2;
 }

@@ -1,3 +1,5 @@
+#pragma once
+
 #include <stdint.h>
 #include <stddef.h>
 
@@ -10,8 +12,8 @@ typedef struct VarNode {
 
 typedef struct {
     VarNode **buckets;
-    size_t capacity;
-    size_t count;
+    int capacity;
+    int count;
 } VarTable;
 
 extern char **environ;
@@ -33,4 +35,5 @@ VarNode *find_var_by_name(char *name);
 int set_var_exported(char *name);
 int count_exported_vars(void);
 char **build_envp(void);
+int exec_with_env(char *file, char **argv, char **envp);
 void free_envp(char **envp);

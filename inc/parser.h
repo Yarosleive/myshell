@@ -19,10 +19,11 @@ void p_expect(Parser *parser, TokenType type);
 
 Parser make_parser(Tokenlist *tokens);
 ExprNode *parse(Parser *parser);
-ExprNode  *parse_list(Parser *parser);
+ExprNode  *parse_list(Parser *parser, int in_group);
 ExprNode  *parse_and_or(Parser *parser);
 ExprNode  *parse_pipeline(Parser *parser);
 ExprNode  *parse_command(Parser *parser);
 ExprNode  *parse_subshell(Parser *parser);
+ExprNode  *parse_group(Parser *parser);
 ExprNode  *parse_simple(Parser *parser);
 ExprNode  *parse_redirection(Parser *parser);

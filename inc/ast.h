@@ -1,5 +1,8 @@
 #pragma once
 
+#include <stddef.h>
+#include "token.h"
+
 // типы узлов дерева
 typedef enum {
     NODE_LIST,
@@ -8,7 +11,9 @@ typedef enum {
     NODE_SIMPLE,
     NODE_ARG,
     NODE_SUBSHELL,
-    NODE_REDIR
+    NODE_REDIR,
+    NODE_NOT,
+    NODE_GROUP
 } NodeType;
 
 typedef enum {
@@ -26,8 +31,16 @@ typedef enum {
     REDIR_GG,
     REDIR_LESS_GREATER,
     REDIR_AMPERSAND_GREATER,
-    REDIR_AMPERSAND_GG
+    REDIR_AMPERSAND_GG,
+    REDIR_INVALID
 } RedirOp;
+
+// слово, состоящее из сегментов
+typedef struct {
+    TokenSegment *segs;
+    int seg_len;
+    char *value;
+} WordExpr;
 
 typedef struct ExprNode {
     NodeType type;
@@ -40,13 +53,13 @@ typedef struct ExprNode {
 
         struct {
             struct ExprNode *redirs;
-            char **args;
+            WordExpr *args; // массив слов с сохранёнными режимами сегментов
             int argc;
         } simple;
 
         struct {
             struct ExprNode *next;
-            char *fname;
+            WordExpr fname; // имя файла/дескриптора с режимами сегментов
             RedirOp op;
         } redir;
 
@@ -56,12 +69,22 @@ typedef struct ExprNode {
         } subshell;
 
         struct {
-            char *value;
+            struct ExprNode *inner;
+            struct ExprNode *redirs;
+        } group;
+
+        struct {
+            struct ExprNode *inner;
+        } not_expr;
+
+        struct {
+            WordExpr word;
         } word;
     };
 } ExprNode;
 
+void free_word_expr(WordExpr *w);
 const char *binary_op_name(OpType op);
 const char *redir_op_name(RedirOp op);
 void print_ast(ExprNode *node, int indent);
-void free_ast(ExprNode  *node);
+void free_ast(ExprNode *node);

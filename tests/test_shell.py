@@ -156,6 +156,89 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "fallback\nand works\n")
 
+    def test_builtin_test_expressions(self):
+        """Проверяет статусы строковых, числовых и файловых выражений."""
+        (self.cwd / "sample").write_text("hello")
+        cases = {
+            "test -z ''": 0, "test -n hello": 0, "test -z hello": 1,
+            "test hello = hello": 0, "test hello != hello": 1,
+            "test ! hello = world": 0,
+            "test 3 -eq 3": 0, "test 3 -ne 3": 1,
+            "test 3 -lt 10": 0, "test 3 -le 3": 0,
+            "test 10 -gt 3": 0, "test 3 -ge 10": 1,
+            "test -e sample": 0, "test -f sample": 0,
+            "test -d .": 0, "test -f .": 1, "test -e missing": 1,
+            "test -r sample": 0, "test -w sample": 0, "test -x sample": 1,
+        }
+        for command, status in cases.items():
+            with self.subTest(command=command):
+                result = self.run_shell(command)
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stderr, "")
+
+    def test_builtin_test_invalid_expression(self):
+        """Проверяет код 2 при неверном выражении."""
+        for command in ("test -f", "test 3 -lt nope", "test a = b extra"):
+            with self.subTest(command=command):
+                result = self.run_shell(command)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("test:", result.stderr)
+
+    def test_builtin_test_in_and_or_list(self):
+        """Проверяет использование статуса в && и ||."""
+        result = self.run_shell("test 3 -lt 10 && echo yes; test -e missing || echo no")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "yes\nno\n")
+
+    def test_builtin_test_negative_numbers(self):
+        """Проверяет сравнение отрицательных чисел."""
+        self.assertEqual(self.run_shell("test -3 -lt 0").returncode, 0)
+
+    def test_group_runs_in_current_shell(self):
+        """Группа сохраняет изменения текущего каталога."""
+        result = self.run_shell("{ cd /; }; pwd")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "/\n")
+
+    def test_group_redirections_and_status(self):
+        """Проверяет перенаправление группы и статус последней команды."""
+        result = self.run_shell("{ echo one; echo two; } > output; cat output")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "one\ntwo\n")
+        result = self.run_shell("{ false; }")
+        self.assertEqual(result.returncode, 1)
+
+    def test_group_in_pipeline_and_background(self):
+        """Проверяет группу в конвейере и в фоне."""
+        result = self.run_shell("echo hello | { cat; }")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "hello\n")
+        result = self.run_shell("{ echo background > output; } & wait; cat output")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("background\n", result.stdout)
+
+    def test_nested_and_multiline_groups(self):
+        """Проверяет вложенность, переносы строк и комментарии."""
+        command = "{\n# comment\n{ echo one; }\necho two\n}\n"
+        for result in (self.run_shell(command), self.run_shell(stdin=command)):
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "one\ntwo\n")
+
+    def test_group_requires_separator_and_unquoted_braces(self):
+        """Проверяет разделитель перед } и обычные аргументы со скобками."""
+        result = self.run_shell("{ echo hello }")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("syntax error", result.stderr)
+        result = self.run_shell('echo { "}"')
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "{ }\n")
+        result = subprocess.run(
+            [str(self.shell), "--dump-ast", "-c", r"\{"],
+            cwd=self.cwd, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("NODE_SIMPLE", result.stdout)
+
     def test_pipeline_runs_all_stages_and_returns_last_status(self):
         """Проверяет передачу данных через несколько стадий и статус последней."""
         result = self.run_shell("printf 'a\\nb\\n' | cat | wc -l")
