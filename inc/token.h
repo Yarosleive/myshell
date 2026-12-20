@@ -5,6 +5,7 @@
 
 typedef enum {
     TOKEN_WORD, // word
+    TOKEN_WORD_VAR,
 
     // Operators
     TOKEN_PIPE, // |
@@ -29,6 +30,8 @@ typedef struct {
     TokenType type;
     char *value;
     int length; // длина лексемы
+    int has_var;
+    int no_split;
 } Token;
 
 typedef struct {

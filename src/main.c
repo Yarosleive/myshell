@@ -212,7 +212,11 @@ void init_shell() {
         
         tcsetpgrp(STDIN_FILENO, shell_pgid);
 
-        set_signals_on_default();
+        signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
+        signal(SIGTSTP, SIG_IGN);
+        signal(SIGTTIN, SIG_IGN);
+        signal(SIGTTOU, SIG_IGN);
     }
 }
 
@@ -374,8 +378,6 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
     if (len > 0 && cmd_line_copy[len - 1] == '\n') {
         cmd_line_copy[len - 1] = '\0';
     }
-
-    update_jobs();
 
     // пустая строка или сразу идет комментарий
     if (cmd_line_copy[0] == '\0' || cmd_line_copy[0] == '#') {
@@ -550,6 +552,7 @@ int main(int argc, char *argv[]) {
 
     // основной цикл
     while (1) {
+        update_jobs();
         int result = read_shell_line(full_line, sizeof(full_line), 0); // читаем строку
 
         // выход по ^D

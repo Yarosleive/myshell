@@ -14,19 +14,24 @@ JobState calc_job_state(Job *j) {
     }
 
     int all_done = 1;
+    int stopped_contained = 0;
     ProcNode *proc = j->proc_list;
     while (proc != NULL) {
         /*Если хотя бы 1 процесс остановлен, остановлено всё задание
         Если хотя бы 1 процесс выполняется, выполняется всё задание*/
         if (proc->state == PROC_STOPPED) {
-            return JOB_STOPPED;
+            stopped_contained = 1;
         } else if (proc->state == PROC_RUNNING) {
             all_done = 0;
         }
         proc = proc->next;
     }
-    // все процессы завершены - завершено задание
-    return all_done ? JOB_DONE : JOB_RUNNING;
+    if (!all_done) {
+        return JOB_RUNNING;
+    } else if (stopped_contained) {
+        return JOB_STOPPED;
+    }
+    return JOB_DONE;
 }
 
 // Создаем нод процесса
@@ -72,6 +77,7 @@ Job *make_job(int id, pid_t pgid, pid_t pids[], int len, const char *command) {
     new->len = len;
     
     new->command = command != NULL ? strdup(command) : NULL;
+    new->prev = NULL;
     new->next = NULL;
     new->state = calc_job_state(new);
     return new;
@@ -190,6 +196,7 @@ int add_job(pid_t pgid, const char *command, pid_t pids[], int len) {
         job_table.head = new;
         job_table.tail = new;
     } else {
+        new->prev = job_table.tail;
         job_table.tail->next = new;
         job_table.tail = new;
     }
@@ -201,37 +208,26 @@ int add_job(pid_t pgid, const char *command, pid_t pids[], int len) {
     return new->id;
 }
 
-// удаляем задание из таблицы
-void remove_job_by_id(int id) {
-    Job *prev = NULL;
-    Job *cur = job_table.head;
-    // ищем работу по айди
-    while (cur != NULL && cur->id != id) {
-        prev = cur;
-        cur = cur->next;
-    }
-
-    // не нашли, просто выходим
-    if (cur == NULL || cur->id != id) {
+// удаляем задание по указателю за постоянное время
+void remove_job(Job *job) {
+    if (job == NULL) {
         return;
     }
 
-    // удаление задания
-    if (prev != NULL) {
-        // меняем указатели предыдущего задания в списка
-        prev->next = cur->next;
-        if (cur == job_table.tail) {
-            job_table.tail = prev;
-        }
+    if (job->prev != NULL) {
+        job->prev->next = job->next;
     } else {
-        job_table.head = cur->next;
-        if (cur->next == NULL) {
-            job_table.tail = NULL;
-        }
+        job_table.head = job->next;
     }
-    
-    free_job(cur);
-    --(job_table.size);
+
+    if (job->next != NULL) {
+        job->next->prev = job->prev;
+    } else {
+        job_table.tail = job->prev;
+    }
+
+    free_job(job);
+    --job_table.size;
 
     update_job_pointers();
 }
@@ -339,7 +335,7 @@ void update_jobs(void) {
         }
         // если задание закончилось - удаляем
         if (cur->state == JOB_DONE) {
-            remove_job_by_id(cur->id);
+            remove_job(cur);
         }
         cur = next;
     }
@@ -375,7 +371,7 @@ void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count
                 idx++;
             }
         }
-        job->state = JOB_STOPPED;
+        job->state = calc_job_state(job);
         update_job_pointers();
         printf("\n[%d]+  Stopped\t\t%s\n", job->id, job->command);
     }
@@ -407,4 +403,13 @@ void set_proc_state_by_pid(pid_t pid, ProcState st) {
             }
         }
     }
+}
+
+int has_stopped_procs(Job *j) {
+    for (ProcNode *proc = j->proc_list; proc != NULL; proc = proc->next) {
+        if (proc->state == PROC_STOPPED) {
+            return 1;
+        }
+    }
+    return 0;
 }

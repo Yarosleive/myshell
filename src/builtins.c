@@ -8,12 +8,19 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include "vars.h"
 
 extern int is_interactive;
 extern int shell_last_status;
 extern pid_t shell_process_pid;
 
 int warned_about_stopped_jobs = 0;
+
+volatile sig_atomic_t wait_interrupted = 0;
+
+void wait_sigint_handler(int sig) {
+    wait_interrupted = sig;
+}
 
 Builtin builtins[] = {
     {"cd", builtin_cd},
@@ -29,6 +36,9 @@ Builtin builtins[] = {
     {"wait", builtin_wait},
     {"umask", builtin_umask},
     {"disown", builtin_disown},
+    {"set", builtin_set},
+    {"unset", builtin_unset},
+    {"export", builtin_export},
     {NULL, NULL}
 };
 
@@ -89,8 +99,9 @@ int builtin_exit(char **args) {
     if (getpid() == shell_process_pid && is_interactive) {
         int has_stopped = 0;
         for (Job *job = job_table.head; job != NULL; job = job->next) {
-            if (job->state == JOB_STOPPED) {
+            if (has_stopped_procs(job)) {
                 has_stopped = 1;
+                break;
             }
         }
         // предупреждаем, что есть остановленные процессы
@@ -110,7 +121,7 @@ int builtin_exit(char **args) {
         // дополнительно будим остановленные, дабы те обработали СИГХАП
         // будем после, чтоб остановленыне процессы не успели ничего сделать
         for (Job *job = job_table.head; job != NULL; job = job->next) {
-            if (job->state == JOB_STOPPED) {
+            if (job->state != JOB_DONE) {
                 kill(-job->pgid, SIGCONT);
             }
         }
@@ -214,12 +225,11 @@ int builtin_disown(char **args) {
         return 1;
     }
 
-    int job_id = job->id;
     if (disown_job_processes(job) != 0) {
         fprintf(stderr, "disown: unable to track job processes\n");
         return 1;
     }
-    remove_job_by_id(job_id);
+    remove_job(job);
     return 0;
 }
 
@@ -287,18 +297,15 @@ int builtin_fg(char **args) {
     int job_id = job->id;
     pid_t pgid = job->pgid;
     pid_t shell_pgid = getpgrp();
-    int has_tty = isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == shell_pgid);
+    int has_tty = is_interactive && isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == shell_pgid);
 
-    // если остановлена - будим
-    if (job->state == JOB_STOPPED) {
-        if (kill(-job->pgid, SIGCONT) < 0) {
-            fprintf(stderr, "kill sigcount\n");
-            tcsetpgrp(STDIN_FILENO, shell_pgid);
-            return 1;
-        }
-        set_procs_running(job);
+    // будим
+    if (kill(-job->pgid, SIGCONT) < 0) {
+        fprintf(stderr, "kill sigcount\n");
+        tcsetpgrp(STDIN_FILENO, shell_pgid);
+        return 1;
     }
-
+    set_procs_running(job);
     job->state = JOB_RUNNING;
     update_job_pointers();
 
@@ -311,7 +318,6 @@ int builtin_fg(char **args) {
     }
 
     // стандартная обработка процессов задания
-    int stopped = 0;
     while (1) {
         int status;
         pid_t w;
@@ -330,8 +336,6 @@ int builtin_fg(char **args) {
         // изменяем состояние процесса
         if (WIFSTOPPED(status)) {
             set_proc_state_by_pid(w, PROC_STOPPED);
-            stopped = 1;
-            break;
         } else if (WIFEXITED(status) || WIFSIGNALED(status)) {
             set_proc_state_by_pid(w, PROC_DONE);
         }
@@ -350,7 +354,7 @@ int builtin_fg(char **args) {
     }
 
     Job *cur = find_job_by_id(job_id);
-    if (cur != NULL && stopped) {
+    if (cur != NULL && calc_job_state(cur) == JOB_STOPPED) {
         printf("\n[%d]+  Stopped\t\t%s\n", cur->id,
                 cur->command ? cur->command : "");
     }
@@ -393,7 +397,7 @@ int builtin_bg(char **args) {
 int parse_signame(char *signame) {
     if (signame[0] >= '0' && signame[0] <= '9') {
         return atoi(signame);
-    }
+    } 
     if (strncmp(signame, "SIG", 3) == 0) {
         signame += sizeof(char) * 3;
     }
@@ -511,18 +515,42 @@ int builtin_kill(char **args) {
 /*Ждём завершения либо всех заданий, либо конкретной группы,
 либо процесса*/
 int builtin_wait(char **args) {
+    struct sigaction newmask = {0}, oldmask;
+    newmask.sa_handler = wait_sigint_handler;
+    sigemptyset(&newmask.sa_mask);
+    wait_interrupted = 0;
+
+    if (sigaction(SIGINT, &newmask, &oldmask) < 0) {
+        perror("wait: sigaction");
+        return 1;
+    }
+
     int last_status = 0;
 
     // аргументов нет - ждём завершения всех заданий
     if (args[1] == NULL) {
         while (has_active_jobs()) {
+            if (wait_interrupted) {
+                update_jobs();
+                sigaction(SIGINT, &oldmask, NULL);
+                last_status = wait_interrupted;
+                wait_interrupted = 0;
+                return 128 + last_status;
+            }
             int status;
             pid_t pid;
             do {
                 pid = waitpid(-1, &status, WUNTRACED);
-            } while (pid < 0 && errno == EINTR);
+            } while (pid < 0 && errno == EINTR && !wait_interrupted);
 
             if (pid < 0) {
+                if (wait_interrupted) {
+                    update_jobs();
+                    sigaction(SIGINT, &oldmask, NULL);
+                    last_status = wait_interrupted;
+                    wait_interrupted = 0;
+                    return 128 + last_status;
+                }
                 break;
             }
             if (WIFSTOPPED(status)) {
@@ -532,6 +560,15 @@ int builtin_wait(char **args) {
             }
         }
         update_jobs();
+        if (wait_interrupted) {
+            sigaction(SIGINT, &oldmask, NULL);
+            last_status = wait_interrupted;
+            wait_interrupted = 0;
+            return 128 + last_status;
+        }
+        if (sigaction(SIGINT, &oldmask, NULL) < 0) {
+            perror("wait: sigaction");
+        }
         return 0;
     }
 
@@ -542,12 +579,21 @@ int builtin_wait(char **args) {
     if (target[0] == '%' || job != NULL) { // ждём завершения задания
         if (job == NULL) {
             fprintf(stderr, "no such job\n");
+            sigaction(SIGINT, &oldmask, NULL);
+            wait_interrupted = 0;
             return 1;
         }
         int job_id = job->id;
         pid_t pgid = job->pgid;
         
         while (1) {
+            if (wait_interrupted) {
+                update_jobs();
+                sigaction(SIGINT, &oldmask, NULL);
+                last_status = wait_interrupted;
+                wait_interrupted = 0;
+                return 128 + last_status;
+            }
             Job *cur = find_job_by_id(job_id);
             if (cur == NULL || cur->state == JOB_DONE) {
                 break;
@@ -557,9 +603,16 @@ int builtin_wait(char **args) {
 
             do {
                 p = waitpid(-pgid, &status, WUNTRACED);
-            } while (p < 0 && errno == EINTR);
+            } while (p < 0 && errno == EINTR && !wait_interrupted);
 
             if (p < 0) { // все процессы группы уже завершились
+                if (wait_interrupted) {
+                    update_jobs();
+                    sigaction(SIGINT, &oldmask, NULL);
+                    last_status = wait_interrupted;
+                    wait_interrupted = 0;
+                    return 128 + last_status;
+                }
                 break;
             }
 
@@ -575,21 +628,43 @@ int builtin_wait(char **args) {
 
             update_jobs();
         }
+        wait_interrupted = 0;
+        sigaction(SIGINT, &oldmask, NULL);
+        return last_status;
     } else { // по пиду
         pid_t pid = (pid_t)atoi(target);
         if (pid <= 0) {
             fprintf(stderr, "pid or job spec not found\n");
+            sigaction(SIGINT, &oldmask, NULL);
+            wait_interrupted = 0;
             return 127;
         }
 
         int status;
         pid_t w;
+
+        if (wait_interrupted) {
+            update_jobs();
+            sigaction(SIGINT, &oldmask, NULL);
+            last_status = wait_interrupted;
+            wait_interrupted = 0;
+            return 128 + last_status;
+        }
+
         do {
             w = waitpid(pid, &status, WUNTRACED);
-        } while (w < 0 && errno == EINTR);
+        } while (w < 0 && errno == EINTR && !wait_interrupted);
 
         if (w < 0) {
+            if (wait_interrupted) {
+                update_jobs();
+                sigaction(SIGINT, &oldmask, NULL);
+                last_status = wait_interrupted;
+                wait_interrupted = 0;
+                return 128 + last_status;
+            }
             fprintf(stderr, "wait\n");
+            sigaction(SIGINT, &oldmask, NULL);
             return 127;
         }
         if (WIFSTOPPED(status)) {
@@ -604,5 +679,45 @@ int builtin_wait(char **args) {
         update_jobs();
     }
 
+    if (sigaction(SIGINT, &oldmask, NULL) < 0) {
+        perror("wait: sigaction");
+    }
+    wait_interrupted = 0;
     return last_status;
+}
+
+int builtin_set(char **args) {
+    if (args[1] == NULL || args[2] == NULL || args[3] != NULL) {
+        fprintf(stderr, "Should be 2 args: set name value\n");
+        return 1;
+    }
+    if (var_name_is_ok(args[1]) == 0) {
+        fprintf(stderr, "Wrong var name: [A-Za-z][A-Za-z0-9]*");
+        return 1;
+    }
+    return set_var_value(args[1], args[2]);
+}
+
+int builtin_unset(char **args) {
+    if (args[1] == NULL || args[2] != NULL) {
+        fprintf(stderr, "Should be 1 arg: unset name\n");
+        return 1;
+    }
+    if (var_name_is_ok(args[1]) == 0) {
+        fprintf(stderr, "Wrong var name: [A-Za-z][A-Za-z0-9]*");
+        return 1;
+    }
+    return delete_var(args[1]);
+}
+
+int builtin_export(char **args) {
+    if (args[1] == NULL || args[2] != NULL) {
+        fprintf(stderr, "Should be 1 arg: export name\n");
+        return 1;
+    }
+    if (var_name_is_ok(args[1]) == 0) {
+        fprintf(stderr, "Wrong var name: [A-Za-z][A-Za-z0-9]*");
+        return 1;
+    }
+    return set_var_exported(args[1]);
 }

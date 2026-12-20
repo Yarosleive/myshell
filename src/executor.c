@@ -24,7 +24,8 @@ int is_builtin(char *name) {
             strcmp("help", name) == 0 || strcmp("exit", name) == 0 || strcmp("jobs", name) == 0 ||
             strcmp("fg", name) == 0 || strcmp("bg", name) == 0 || strcmp("kill", name) == 0 ||
             strcmp("wait", name) == 0 || strcmp("umask", name) == 0 || strcmp("disown", name) == 0 ||
-            strcmp("exec", name) == 0);
+            strcmp("exec", name) == 0) ||  strcmp("set", name) == 0 || strcmp("unset", name) == 0 ||
+            strcmp("export", name) == 0;
 }
 
 // Игнорируем сигналы
@@ -295,10 +296,15 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
     }
 
     if (count == 1) {
-        int status = execute(cmds[0], bg, cmd_line);
-        free(cmds);
-        free(pipe_stderr);
-        return status;
+        ExprNode *command = cmds[0];
+        if (!bg && command != NULL && command->type == NODE_SIMPLE &&
+            command->simple.args != NULL && command->simple.args[0] != NULL &&
+            is_builtin(command->simple.args[0])) {
+            int status = execute(command, bg, cmd_line);
+            free(cmds);
+            free(pipe_stderr);
+            return status;
+        }
     }
 
     pid_t *pids = malloc(sizeof(*pids) * count);
@@ -708,7 +714,20 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
         if (apply_redirections(node->subshell.redirs) != 0) {
             exit(1);
         }
-        int status = execute(node->subshell.inner, 0, cmd_line);
+
+        ExprNode *inner = node->subshell.inner;
+        if (inner->type == NODE_SIMPLE && inner->simple.args != NULL &&
+            inner->simple.args[0] != NULL && !is_builtin(inner->simple.args[0])) {
+            if (apply_redirections(inner->simple.redirs) != 0) {
+                exit(1);
+            }
+            execvp(inner->simple.args[0], inner->simple.args);
+            int exec_status = errno == ENOENT ? 127 : 126;
+            fprintf(stderr, "mysh: %s: %s\n", inner->simple.args[0], strerror(errno));
+            exit(exec_status);
+        }
+
+        int status = execute(inner, 0, cmd_line);
         exit(status);
     }
     // засовываем ребенка в группу с пгид = пид

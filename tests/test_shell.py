@@ -2,6 +2,7 @@
 
 import os
 import pathlib
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -186,6 +187,26 @@ class ShellTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.strip(), "5")
+
+    def test_background_child_resets_inherited_ignored_sigint(self):
+        """Проверяет, что внешний процесс не наследует SIG_IGN от оболочки."""
+        command = "sleep 30 & sleep 0.2; kill -INT %+; wait %+"
+
+        def ignore_sigint_before_exec():
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        result = subprocess.run(
+            [str(self.shell), "-c", command],
+            cwd=self.cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            preexec_fn=ignore_sigint_before_exec,
+        )
+
+        # wait возвращает 128 + SIGINT, если sleep получил сигнал по умолчанию.
+        self.assertEqual(result.returncode, 128 + signal.SIGINT)
 
     def test_pipeline_redirection_overrides_pipe_for_command_stdout(self):
         """Проверяет порядок: собственный stdout команды уходит в файл, а не в pipe."""

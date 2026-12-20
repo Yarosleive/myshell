@@ -74,6 +74,8 @@ Token next_token(Lexer *lexer) {
     token.length = 0;
     token.value = NULL;
     token.type = TOKEN_EOF;
+    token.has_var = 0;
+    token.no_split = 0;
 
     if (lexer->has_error) {
         return token;
@@ -140,6 +142,8 @@ char *read_quote(Lexer *lexer) {
 Token read_word(Lexer *lexer) {
     Token token;
     token.type = TOKEN_WORD;
+    int is_var_word = 0;
+    int no_split = 0;
 
     int cap = 32;
     int len = 0;

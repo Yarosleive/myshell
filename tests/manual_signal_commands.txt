@@ -1,0 +1,15 @@
+# Interactive signal checks. Enter the commands one at a time in mysh.
+
+# Test: Ctrl+C reaches the foreground command but leaves mysh running.
+# Run sleep, press Ctrl+C, then enter the recovery command.
+sleep 30
+echo shell-survived-ctrl-c
+
+# Test: Ctrl+Z stops the foreground job and jobs reports it as Stopped.
+# Start sleep, press Ctrl+Z, then enter the remaining commands one at a time.
+sleep 30
+jobs
+bg %+
+kill -TERM %+
+wait %+
+echo stopped-job-cleaned-up

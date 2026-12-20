@@ -1,0 +1,289 @@
+#include "vars.h"
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <ctype.h>
+
+#define INIT_VAR_TABLE_SIZE 32
+
+uint64_t hash(const char *s) { // djb2a
+    uint64_t h = 5381ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        h = ((h << 5) + h) ^ (uint64_t)(*p);
+    }
+    return h;
+}
+
+void init_var_table(void) {
+    vars.capacity = INIT_VAR_TABLE_SIZE;
+    // calloc для 0-й, чтобы пустые указ-ли были NULL
+    vars.buckets = calloc(INIT_VAR_TABLE_SIZE, sizeof(VarNode *));
+    if (vars.buckets == NULL) {
+        perror("calloc");
+        exit(1);
+    }
+    vars.count = 0;
+}
+
+// копируем из environ в таблицу переменных унаследованные переменные окружения
+void load_env(void) {
+    if (environ == NULL) {
+        return;
+    }
+    for (int i = 0; environ[i] != NULL; ++i) {
+        char *entry = environ[i];
+        char *eq = strchr(entry, '=');
+        if (eq == NULL || eq == entry) {
+            continue;
+        }
+
+        int name_len = eq - entry;
+        char *name = malloc(sizeof(char) * (name_len + 1));
+        if (name == NULL) {
+            perror("malloc");
+            exit(1);
+        }
+
+        memcpy(name, entry, name_len);
+        name[name_len] = '\0';
+
+        char *value = eq + 1;
+        if (var_name_is_ok(name)) {
+            set_var_value(name, value);
+            VarNode *node = find_var_by_name(name);
+            if (node != NULL) {
+                node->exported = 1;
+            }
+        }
+        free(name);
+    }
+}
+
+VarNode *make_var_node(char *name, char *value) {
+    VarNode *var = malloc(sizeof(VarNode));
+    if (var == NULL) {
+        perror("malloc");
+        exit(1);
+    }
+    var->name = strdup(name);
+    var->value = strdup(value);
+    var->exported = 0;
+    var->next = NULL;
+
+    return var;
+}
+
+void free_var_node(VarNode *var) {
+    VarNode *prev = NULL;
+    VarNode *cur = var;
+    while (cur != NULL) {
+        prev = cur;
+        cur = cur->next;
+        free(prev->name);
+        free(prev->value);
+        free(prev);
+    }
+}
+
+void free_var_table(void) {
+    for (int i = 0; i < vars.capacity; ++i) {
+        if (vars.buckets[i] != NULL) {
+            free_var_node(vars.buckets[i]);
+        }
+    }
+    free(vars.buckets);
+}
+
+// 1 - ok, 0 - not ok
+int var_name_is_ok(char *name) {
+    if (name == NULL || name[0] == '\0') {
+        return 0;
+    }
+    int len = strlen(name);
+    if (!isalpha(name[0])) {
+        return 0;
+    }
+    for (int i = 1; i < len; ++i) {
+        if (!isalnum(name[i]) && name[i] != '_') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+char *get_var_value(char *name) {
+    int ind = hash(name) % vars.capacity;
+    VarNode *cur = vars.buckets[ind];
+    while (cur != NULL) {
+        if (strcmp(name, cur->name) == 0) {
+            return cur->value;
+        }
+        cur = cur->next;
+    }
+    return NULL;
+}
+
+// -1 - name error, 0 - added new var, 1 - modified existing var
+int set_var_value(char *name, char *value) {
+    if (!var_name_is_ok(name)) {
+        fprintf(stderr, "Error: incorrect variable name. Should contain [A-Za-z][A-Za-z0-9]* only\n");
+        return -1;
+    }
+    int ind = hash(name) % vars.capacity;
+    VarNode *cur = vars.buckets[ind];
+    VarNode *prev = NULL;
+    while (cur != NULL) {
+        if (strcmp(name, cur->name) == 0) {
+            free(cur->value);
+            cur->value = strdup(value);
+            return 1;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+    
+    if (prev == NULL) {
+        vars.buckets[ind] = make_var_node(name, value);
+    } else {
+        prev->next = make_var_node(name, value);
+    }
+
+    ++(vars.count);
+
+    if ((vars.count + 1)  * 4 >= 3 * vars.capacity) {
+        rehash_table(vars.capacity * 2);
+    }
+
+    return 0;
+}
+
+// 0 - deleted, 1 - not deleted
+int delete_var(char *name) {
+    int ind = hash(name) % vars.capacity;
+
+    VarNode *prev = NULL;
+    VarNode*cur = vars.buckets[ind];
+    while (cur != NULL) {
+        if (strcmp(cur->name, name) == 0) {
+            if (prev == NULL) {
+                vars.buckets[ind] = cur->next;
+            } else {
+                prev->next = cur->next;
+            }
+            free(cur->name);
+            free(cur->value);
+            free(cur);
+            --(vars.count);
+            return 0;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+
+    return 1;
+}
+
+void rehash_table(int new_cap) {
+    VarNode **new_buckets = calloc(new_cap, sizeof(VarNode *));
+    if (new_buckets == NULL) {
+        perror("malloc");
+        exit(1);
+    }
+    for (int i = 0; i < vars.capacity; ++i) {
+        VarNode *cur = vars.buckets[i];
+        while (cur != NULL) {
+            VarNode *next = cur->next;
+            int ind = hash(cur->name) % new_cap;
+            cur->next = new_buckets[ind];
+            new_buckets[ind] = cur;
+            cur = next;
+        }
+    }
+
+    free(vars.buckets);
+    vars.buckets = new_buckets;
+    vars.capacity = new_cap;
+}
+
+VarNode *find_var_by_name(char *name) {
+    int ind = hash(name) % vars.capacity;
+    VarNode *cur = vars.buckets[ind];
+    while (cur != NULL) {
+        if (strcmp(cur->name, name) == 0) {
+            return cur;
+        }
+        cur = cur->next;
+    }
+    return NULL;
+}
+
+int set_var_exported(char *name) {
+    VarNode *var = find_var_by_name(name);
+    if (var == NULL) {
+        fprintf(stderr, "Error: No variable called %s\n", name);
+        return 1;
+    }
+    var->exported = 1;
+    return 0;
+}
+
+int count_exported_vars(void) {
+    int n = 0;
+    for (int i = 0; i < vars.capacity; ++i) {
+        VarNode *cur = vars.buckets[i];
+        while (cur != NULL) {
+            if (cur->exported) {
+                ++n;
+            }
+            cur = cur->next;
+        }
+    }
+    return n;
+}
+
+char **build_envp(void) {
+    int n = count_exported_vars();
+    char **envp = calloc(n + 1, sizeof(char *));
+    if (envp == NULL) {
+        perror("calloc");
+        return NULL;
+    }
+    int idx = 0;
+    for (int i = 0; i < vars.capacity; ++i) {
+        VarNode *cur = vars.buckets[i];
+        while (cur != NULL) {
+            if (cur->exported == 0) {
+                continue;
+            }
+            size_t name_len = strlen(cur->name);
+            size_t val_len = strlen(cur->value);
+            char *entry = malloc(name_len + val_len + 2); // '=' и '\0'
+            if (entry == NULL) {
+                perror("malloc");
+                for (size_t j = 0; j < idx; ++j) {
+                    free(envp[j]);
+                }
+                free(envp);
+                return NULL;
+            }
+            memcpy(entry, cur->name, name_len);
+            entry[name_len] = '=';
+            memcpy(entry + name_len + 1, cur->value, val_len + 1);
+            envp[idx++] = entry;
+
+            cur = cur->next;
+        }
+    }
+    envp[idx] = NULL;
+    return envp;
+}
+
+void free_envp(char **envp) {
+    if (envp == NULL) {
+        return;
+    }
+    for (size_t i = 0; envp[i] != NULL; ++i) {
+        free(envp[i]);
+    }
+    free(envp);
+}

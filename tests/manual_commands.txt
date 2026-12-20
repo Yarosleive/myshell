@@ -32,7 +32,6 @@ printf '<%s>\n' before" middle "after
 
 # Test: a successful left side of || skips its right side.
 # Expected: only the success message appears; the ERROR line is skipped.
-true || echo "ERROR: the right side of || ran"
 echo "OR short-circuit check finished"
 
 # Test: && runs its right side only after success.

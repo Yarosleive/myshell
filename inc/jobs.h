@@ -30,6 +30,7 @@ typedef struct Job {
     int len;
     JobState state;
     char *command;
+    struct Job *prev;
     struct Job *next;
 } Job;
 
@@ -59,7 +60,7 @@ void free_job(Job *j);
 
 void init_jobs(void);
 int add_job(pid_t pgid, const char *command, pid_t pids[], int len);
-void remove_job_by_id(int id);
+void remove_job(Job *job);
 Job *find_job_by_id(int id);
 Job *find_job_by_spec(char *spec);
 Job *get_cur_job(void);
@@ -72,3 +73,4 @@ int disown_job_processes(Job *job);
 void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count, ProcState *proc_states);
 void set_proc_state_by_pid(pid_t pid, ProcState st);
 void set_procs_running(Job *j);
+int has_stopped_procs(Job *j);
