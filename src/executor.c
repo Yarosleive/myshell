@@ -27,7 +27,7 @@ int is_builtin(char *name) {
             strcmp("fg", name) == 0 || strcmp("bg", name) == 0 || strcmp("kill", name) == 0 ||
             strcmp("wait", name) == 0 || strcmp("umask", name) == 0 || strcmp("disown", name) == 0 ||
             strcmp("exec", name) == 0 || strcmp("set", name) == 0 || strcmp("unset", name) == 0 ||
-            strcmp("export", name) == 0 || strcmp("test", name) == 0);
+            strcmp("export", name) == 0 || strcmp("test", name) == 0 || strcmp("let", name) == 0);
 }
 
 // Игнорируем сигналы

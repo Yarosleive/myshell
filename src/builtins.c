@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <ctype.h>
 #include "vars.h"
+#include "arithmetic/aeval.h"
 
 extern int is_interactive;
 extern int shell_last_status;
@@ -41,6 +42,7 @@ Builtin builtins[] = {
     {"unset", builtin_unset},
     {"export", builtin_export},
     {"test", builtin_test},
+    {"let", builtin_let},
     {NULL, NULL}
 };
 
@@ -891,4 +893,30 @@ int builtin_test(char **args) {
         fprintf(stderr, "test: invalid expression\n");
     }
     return 2;
+}
+
+int builtin_let(char **args) {
+    if (!args[1]) {
+        fprintf(stderr, "let: expected an expression\n");
+        return 1;
+    }
+    int64_t value = 0;
+    for (int i = 1; args[i]; ++i) {
+        char *error = NULL;
+        AASTNode *root = aast_create(args[i], &error);
+        if (!root) {
+            fprintf(stderr, "let: %s\n", error ? error : "parse error");
+            return 1;
+        }
+        int status = aast_evaluate(root, &value, &error);
+        aast_free(root);
+        if (status != 0) {
+            fprintf(stderr, "let: %s\n", error ? error : "evaluation error");
+            return 1;
+        }
+    }
+    if (value != 0) {
+        return 0;
+    }
+    return 1;
 }

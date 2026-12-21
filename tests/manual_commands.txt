@@ -346,3 +346,61 @@ echo "{" "}"
 
 # Expected: the shell continues after the checks.
 echo group-tests-finished
+
+# let: arithmetic operators and assignments.
+# Expected: 0, then 14.
+let "x=2+3*4"
+echo $?
+echo $x
+
+# Expected: 20, then 1.
+let "x=(2+3)*4"
+echo $x
+let "x=0"
+echo $?
+
+# Expected: 1 after all compound assignments.
+let "x=10" "x+=5" "x-=3" "x*=4" "x/=3" "x%=5"
+echo $x
+
+# Expected: 5 5 from right-associative assignment.
+let "a=b=5"
+echo $a $b
+
+# Expected: 1 for comparisons, then 0 for logical negation.
+let "x=3<4 && 5>=5 && 2!=3"
+echo $x
+let "x=!7"
+echo $x
+
+# Expected: 0 stays unchanged. Neither division is evaluated.
+let "x=0" "0 && (x=1/0)" "1 || (x=2/0)"
+echo $x
+
+# Expected: -2 and -1 from signed division and remainder.
+let "a=-7/3" "b=-7%3"
+echo $a $b
+
+# Expected: diagnostics and status 1 for each error.
+let "1/0"
+echo $?
+let "1%0"
+echo $?
+let "x="
+echo $?
+let "1=2"
+echo $?
+let "(1+2"
+echo $?
+
+# Expected: status 1 because the last expression is zero.
+let "1" "0"
+echo $?
+
+# Expected: status 0 because the last expression is nonzero.
+let "0" "1"
+echo $?
+unset x
+unset a
+unset b
+echo let-tests-finished

@@ -22,6 +22,7 @@ int builtin_wait(char **args);
 int builtin_umask(char **args);
 int builtin_disown(char **args);
 int builtin_test(char **args);
+int builtin_let(char **args);
 
 int builtin_set(char **args);
 

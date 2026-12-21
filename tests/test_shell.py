@@ -16,7 +16,7 @@ class ShellTests(unittest.TestCase):
     def setUpClass(cls):
         cls.build_dir = tempfile.TemporaryDirectory(prefix="myshell-tests-build-")
         cls.shell = pathlib.Path(cls.build_dir.name) / "mysh"
-        sources = sorted((PROJECT_ROOT / "src").glob("*.c"))
+        sources = sorted((PROJECT_ROOT / "src").rglob("*.c"))
         command = [
             os.environ.get("CC", "cc"),
             "-std=c23",
@@ -193,6 +193,98 @@ class ShellTests(unittest.TestCase):
     def test_builtin_test_negative_numbers(self):
         """Проверяет сравнение отрицательных чисел."""
         self.assertEqual(self.run_shell("test -3 -lt 0").returncode, 0)
+
+    def test_let_arithmetic_and_assignments(self):
+        """Проверяет приоритеты и составные присваивания."""
+        result = self.run_shell("let 'a=b=2+3*4' 'a-=2' 'a/=3' 'a%=3'; echo $a $b")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "1 14\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_let_short_circuit(self):
+        """Проверяет пропуск правой части у && и ||."""
+        result = self.run_shell("set x 0; let '0 && (x=1)' '1 || (x=2)'; echo $x")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "0\n")
+
+    def test_let_status_and_errors(self):
+        """Проверяет статус последнего выражения и ошибки."""
+        for command, status, has_error in (
+            ("let '1' '0'", 1, False),
+            ("let '0' '1'", 0, False),
+            ("let '3/0'", 1, True),
+            ("let '1 2'", 1, True),
+            ("let 'x='", 1, True),
+            ("let '1=2'", 1, True),
+            ("let", 1, True),
+        ):
+            with self.subTest(command=command):
+                result = self.run_shell(command)
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(bool(result.stderr), has_error)
+
+    def test_let_large_integers_and_comparisons(self):
+        """Проверяет 64-битные числа и логические операции."""
+        result = self.run_shell("let 'x=-9000000000000000000' 'y=!(3>=4) && 2!=3'; echo $x $y")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "-9000000000000000000 1\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_let_operator_values(self):
+        """Проверяет значения операторов и их приоритеты."""
+        cases = {
+            "8-3-2": 3,
+            "24/4/2": 3,
+            "17%5": 2,
+            "2+3*4": 14,
+            "(2+3)*4": 20,
+            "-5 + +2": -3,
+            "!0": 1,
+            "!7": 0,
+            "3<4": 1,
+            "4<=4": 1,
+            "4>5": 0,
+            "5>=5": 1,
+            "2==2": 1,
+            "2!=2": 0,
+            "1 || 0 && 0": 1,
+            "1 && 0 || 1": 1,
+            "-7/3": -2,
+            "-7%3": -1,
+        }
+        for expression, expected in cases.items():
+            with self.subTest(expression=expression):
+                result = self.run_shell(f"let 'value={expression}'; echo $value")
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, f"{expected}\n")
+                self.assertEqual(result.stderr, "")
+
+    def test_let_compound_assignments(self):
+        """Проверяет все составные присваивания и чтение переменной."""
+        result = self.run_shell(
+            "let 'x=10' 'x+=5' 'x-=3' 'x*=4' 'x/=3' 'x%=5'; echo $x"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "1\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_let_unset_variable_and_short_circuit(self):
+        """Неустановленная переменная равна 0, пропущенная ветка не делится на ноль."""
+        result = self.run_shell(
+            "unset MYSH_LET_UNSET; "
+            "let 'x=MYSH_LET_UNSET+2' '0 && (1/0)' '1 || (1%0)'; echo $x"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "2\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_let_invalid_expressions(self):
+        """Проверяет ошибочные выражения и деление с остатком на ноль."""
+        for expression in ("", "(1+2", "2+)", "x=1=2", "1%0", "x@", "2 3"):
+            with self.subTest(expression=expression):
+                result = self.run_shell(f"let '{expression}'")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("let:", result.stderr)
 
     def test_group_runs_in_current_shell(self):
         """Группа сохраняет изменения текущего каталога."""
