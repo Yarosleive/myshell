@@ -48,5 +48,3 @@ AASTNode *anew_equal(ATokenType op, char *name, AASTNode *right);
 void aast_free(AASTNode *root);
 
 AASTNode *aast_create(char *input, char **out_error);
-
-int aast_evaluate(const AASTNode *root, int64_t *out_value, char **out_error);

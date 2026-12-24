@@ -12,3 +12,4 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line);
 int execute_subshell(ExprNode *node, int bg, char *cmd_line);
 int execute_not(ExprNode *node, int bg, char *cmd_line);
 int execute_group(ExprNode *node, int bg, char *cmd_line);
+int execute_time(ExprNode *node, int bg, char *cmd_line);

@@ -11,7 +11,7 @@
 #include "executor.h"
 #include "ast.h"
 
-const char *seg_mode_name(SegmentMode mode) {
+char *seg_mode_name(SegmentMode mode) {
     switch (mode) {
         case SEG_SINGLE:
             return "SINGLE";
@@ -24,7 +24,7 @@ const char *seg_mode_name(SegmentMode mode) {
     }
 }
 
-const char *word_expr_text(const WordExpr *w) {
+char *word_expr_text(const WordExpr *w) {
     if (!w) {
         return "NULL";
     }
@@ -54,7 +54,7 @@ void free_word_expr(WordExpr *w) {
     w->value = NULL;
 }
 
-const char *binary_op_name(OpType op) {
+char *binary_op_name(OpType op) {
     switch (op) {
         case OP_OR_IF:
             return "||";
@@ -73,7 +73,7 @@ const char *binary_op_name(OpType op) {
     }
 }
 
-const char *redir_op_name(RedirOp op) {
+char *redir_op_name(RedirOp op) {
     switch (op) {
         case REDIR_LESS:
             return "<";
@@ -161,6 +161,10 @@ void print_ast(ExprNode *node, int indent) {
             }
             break;
 
+        case NODE_TIME:
+            printf("NODE_TIME\n");
+            print_ast(node->time_expr.inner, indent + 1);
+            break;
         case NODE_NOT:
             printf("NODE_NOT\n");
             print_ast(node->not_expr.inner, indent + 1);
@@ -226,6 +230,9 @@ void free_ast(ExprNode *node) {
             break;
         case NODE_ARG:
             free_word_expr(&node->word.word);
+            break;
+        case NODE_TIME:
+            free_ast(node->time_expr.inner);
             break;
         case NODE_NOT:
             free_ast(node->not_expr.inner);

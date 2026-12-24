@@ -3,14 +3,16 @@
 #include <stdint.h>
 #include <stddef.h>
 
+
+
 typedef struct VarNode {
     char *name;
     char *value;
-    int exported;
+    int exported; // нужно ли передавать переменную в окружение дочерним процессам
     struct VarNode *next;
 } VarNode;
 
-typedef struct {
+typedef struct { // хэщ-таблица
     VarNode **buckets;
     int capacity;
     int count;

@@ -12,18 +12,21 @@
 // клонировании Token -> WordExpr
 int clone_token_to_word_expr(const Token *token, WordExpr *out) {
     memset(out, 0, sizeof(*out));
+    
     if (!token) {
         return 0;
     }
 
     if (token->segs && token->seg_len > 0) {
-        int seg_len = (int)token->seg_len;
-        TokenSegment *segs = calloc((size_t)seg_len, sizeof(TokenSegment));
+        int seg_len = token->seg_len;
+        TokenSegment *segs = calloc(seg_len, sizeof(TokenSegment));
+
         if (!segs) {
             return -1;
         }
+
         for (int i = 0; i < seg_len; ++i) {
-            int len = (int)token->segs[i].length;
+            int len = token->segs[i].length;
             char *txt = malloc(sizeof(char) * (len + 1));
             if (!txt) {
                 for (int j = 0; j < i; ++j) {
@@ -41,10 +44,11 @@ int clone_token_to_word_expr(const Token *token, WordExpr *out) {
             segs[i].length = token->segs[i].length; // копируем длину
             segs[i].mode = token->segs[i].mode; // копируем мод
         }
+
         out->segs = segs;
         out->seg_len = token->seg_len;
     } else { // сегментов нет ""
-        const char *src = token->value ? token->value : "";
+        char *src = token->value ? token->value : "";
         int len = token->length > 0 ? token->length : strlen(src);
         TokenSegment *segs = malloc(sizeof(TokenSegment));
         char *txt = malloc((size_t)len + 1);
@@ -74,6 +78,7 @@ int clone_token_to_word_expr(const Token *token, WordExpr *out) {
     return 0;
 }
 
+
 void free_word_expr_array(WordExpr *args, int count) {
     if (!args) {
         return;
@@ -84,28 +89,12 @@ void free_word_expr_array(WordExpr *args, int count) {
     free(args);
 }
 
-int is_reserved_bang_token(Token token) {
-    if (token.type != TOKEN_WORD) {
-        return 0;
-    }
-    if (token.segs != NULL && token.seg_len > 0) {
-        // '!' без кавычек — один неквотированный сегмент
-        if (token.seg_len != 1) {
-            return 0;
-        }
-        if (token.segs[0].mode != SEG_NONE) {
-            return 0;
-        }
-        const char *txt = token.segs[0].text ? token.segs[0].text : "";
-        return strcmp(txt, "!") == 0;
-    }
-    return token.value && strcmp(token.value, "!") == 0;
-}
-
-int is_reserved_word(Token token, const char *word) {
+// является ли слова зарезервированным
+int is_reserved_word(Token token, char *word) {
     if (token.type != TOKEN_WORD || token.seg_len != 1) {
         return 0;
     }
+
     if (token.segs[0].mode != SEG_NONE) {
         return 0;
     }
@@ -177,7 +166,7 @@ ExprNode *make_redir(NodeType type, ExprNode *next, Token *fname, RedirOp op) {
     return expr;
 }
 
-// узел типа subshell
+// узел типа group
 static ExprNode *make_group(ExprNode *inner, ExprNode *redirs) {
     ExprNode *expr = malloc(sizeof(ExprNode));
     if (expr == NULL) {
@@ -190,6 +179,7 @@ static ExprNode *make_group(ExprNode *inner, ExprNode *redirs) {
     return expr;
 }
 
+// узел для сабшелл
 ExprNode *make_subshell(NodeType type, ExprNode *inner, ExprNode *redirs) {
     ExprNode *expr = malloc(sizeof(ExprNode));
     if (expr == NULL) {
@@ -203,6 +193,7 @@ ExprNode *make_subshell(NodeType type, ExprNode *inner, ExprNode *redirs) {
     return expr;
 }
 
+// узел для отрицания
 ExprNode *make_not_expr(NodeType type, ExprNode *inner) {
     ExprNode *expr = malloc(sizeof(ExprNode));
     if (expr == NULL) {
@@ -212,6 +203,19 @@ ExprNode *make_not_expr(NodeType type, ExprNode *inner) {
 
     expr->type = type;
     expr->not_expr.inner = inner;
+    return expr;
+}
+
+// узел для time
+ExprNode *make_time_expr(NodeType type, ExprNode *inner) {
+    ExprNode *expr = malloc(sizeof(ExprNode));
+    if (expr == NULL) {
+        perror("Parser: malloc failed for subshell");
+        exit(1);
+    }
+
+    expr->type = type;
+    expr->time_expr.inner = inner;
     return expr;
 }
 
@@ -275,6 +279,7 @@ RedirOp define_redir_op(Token token) {
 // основная функция
 ExprNode *parse(Parser *parser) {
     while (p_match(parser, TOKEN_NEWLINE)) {
+        continue;
     }
     if (p_check(parser, TOKEN_EOF)) {
         return NULL;
@@ -293,25 +298,33 @@ ExprNode *parse(Parser *parser) {
 }
 
 /* list        = and_or , { ( ";" | "&" ) , [ and_or ] } ; */
-ExprNode *parse_list(Parser *parser, int in_group) {
+ExprNode *parse_list(Parser *parser, int in_group) { // in_group - в группе ли
     while (p_match(parser, TOKEN_NEWLINE)) {
+        continue;
     }
+
     ExprNode *left = parse_and_or(parser);
+
     if (parser->has_error) {
         free_ast(left);
         return NULL;
     }
+
     while (p_match(parser, TOKEN_SEMICOLON) || p_match(parser, TOKEN_AMPERSAND) ||
-           p_match(parser, TOKEN_NEWLINE)) {
+            p_match(parser, TOKEN_NEWLINE)) {
         TokenType separator = p_previous(parser).type;
         OpType op = separator == TOKEN_AMPERSAND ? OP_AMPERSAND : OP_SEMICOLON;
         int has_newline = separator == TOKEN_NEWLINE;
+
         while (p_match(parser, TOKEN_NEWLINE)) {
             has_newline = 1;
         }
+
         ExprNode *right = NULL;
+        // если были внутри группы - ждём }
         int group_end = in_group && is_reserved_word(p_peek(parser, 0), "}") &&
                         (separator == TOKEN_SEMICOLON || has_newline);
+        
         if (!p_check(parser, TOKEN_EOF) && !p_check(parser, TOKEN_RPAREN) && !group_end) {
             right = parse_and_or(parser);
             if (parser->has_error) {
@@ -320,6 +333,7 @@ ExprNode *parse_list(Parser *parser, int in_group) {
                 return NULL;
             }
         }
+
         left = make_binary(NODE_LIST, left, right, op);
         if (group_end) {
             break;
@@ -338,6 +352,7 @@ ExprNode *parse_and_or(Parser *parser) {
     while (p_match(parser, TOKEN_AND_IF) || p_match(parser, TOKEN_OR_IF)) {
         OpType op = define_op_type(p_previous(parser));
         while (p_match(parser, TOKEN_NEWLINE)) {
+            continue;
         }
         ExprNode *right = parse_pipeline(parser);
         if (right == NULL || parser->has_error) {
@@ -352,10 +367,17 @@ ExprNode *parse_and_or(Parser *parser) {
     return left;
 }
 
-// pipeline    = command , { "|" , command } ;
+// "!"? pipeline    = command , { "|" , command } ;
 ExprNode *parse_pipeline(Parser *parser) {
+    int timed = 0;
     int negated = 0;
-    if (!parser->has_error && is_reserved_bang_token(p_peek(parser, 0))) {
+    // есть ли time
+    if (!parser->has_error && is_reserved_word(p_peek(parser, 0), "time")) {
+        timed = 1;
+        p_advance(parser); // съедаем зарезервированное '!'
+    }
+    // есть ли отрицание
+    if (!parser->has_error && is_reserved_word(p_peek(parser, 0), "!")) {
         negated = 1;
         p_advance(parser); // съедаем зарезервированное '!'
     }
@@ -368,6 +390,7 @@ ExprNode *parse_pipeline(Parser *parser) {
     while (p_match(parser, TOKEN_PIPE) || p_match(parser, TOKEN_PIPE_ERR)) {
         OpType op = define_op_type(p_previous(parser));
         while (p_match(parser, TOKEN_NEWLINE)) {
+            continue;
         }
         ExprNode *right = parse_command(parser);
         if (right == NULL || parser->has_error) {
@@ -384,10 +407,14 @@ ExprNode *parse_pipeline(Parser *parser) {
         left = make_not_expr(NODE_NOT, left);
     }
 
+    if (timed) {
+        left = make_time_expr(NODE_TIME, left);
+    }
+
     return left;
 }
 
-// command     = simple | subshell ;
+// command = simple | subshell | group
 ExprNode *parse_command(Parser *parser) {
     if (parser->has_error) {
         return NULL;
@@ -396,6 +423,7 @@ ExprNode *parse_command(Parser *parser) {
         return parse_subshell(parser);
     }
     
+    // группа ли
     if (is_reserved_word(p_peek(parser, 0), "{")) {
         p_advance(parser);
         return parse_group(parser);
@@ -432,6 +460,7 @@ ExprNode *parse_subshell(Parser *parser) {
     return make_subshell(NODE_SUBSHELL, list, redirs);
 }
 
+// group = "{" linebreak list "}" redirection*
 ExprNode *parse_group(Parser *parser) {
     ExprNode *list = parse_list(parser, 1);
     if (parser->has_error) {
@@ -519,6 +548,7 @@ ExprNode *parse_simple(Parser *parser) {
         exit(1);
     }
 
+    // копируем сегменты токена в узел
     if (clone_token_to_word_expr(command, &args[0]) != 0) {
         free_word_expr_array(args, 0);
         free_ast(first_redir);
@@ -547,7 +577,7 @@ ExprNode *parse_simple(Parser *parser) {
         } else {
             if (len >= cap) {
                 int new_cap = cap * 2;
-                WordExpr *tmp = realloc(args, sizeof(WordExpr) * (size_t)new_cap);
+                WordExpr *tmp = realloc(args, sizeof(WordExpr) * new_cap);
                 if (tmp == NULL) {
                     perror("realloc failed");
                     free_word_expr_array(args, len);

@@ -32,7 +32,7 @@ int shell_var_get(char *name, int64_t *out, char **error) {
 int shell_var_set(char *name, int64_t value, char **error) {
     char buf[32];
     int len = snprintf(buf, sizeof(buf), "%" PRId64, value);
-    if (len < 0 || len >= (int)sizeof(buf) || set_var_value((char *)name, buf) != 0) {
+    if (len < 0 || len >= (int)sizeof(buf) || set_var_value(name, buf) != 0) {
         return eval_error(error, "failed to set variable");
     }
     return 0;
@@ -84,7 +84,7 @@ int eval_binary_op(ATokenType op, int64_t left, int64_t right, int64_t *out, cha
     return 0;
 }
 
-int eval_node(const AASTNode *node, int64_t *out, char **error) {
+int eval_node(AASTNode *node, int64_t *out, char **error) {
     if (!node) {
         return eval_error(error, "empty expression");
     }
@@ -130,8 +130,7 @@ int eval_node(const AASTNode *node, int64_t *out, char **error) {
                 return 0;
             }
             return eval_binary_op(node->binary.op, left, right, out, error);
-        case AAST_EQUAL:
-        {
+        case AAST_EQUAL: {
             if (eval_node(node->equal.right, &right, error) != 0) {
                 return -1;
             }
@@ -141,6 +140,7 @@ int eval_node(const AASTNode *node, int64_t *out, char **error) {
                     return -1;
                 }
                 ATokenType op;
+                // var += 2 переходит в var = var + 2
                 switch (node->equal.op) {
                     case ATOKEN_PLUS_EQUAL:
                         op = ATOKEN_PLUS;
@@ -174,7 +174,7 @@ int eval_node(const AASTNode *node, int64_t *out, char **error) {
     return eval_error(error, "unknown AST node");
 }
 
-int aast_evaluate(const AASTNode *root, int64_t *out_value, char **out_error) {
+int aast_evaluate(AASTNode *root, int64_t *out_value, char **out_error) {
     if (out_error) {
         *out_error = NULL;
     }

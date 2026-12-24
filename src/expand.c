@@ -6,7 +6,7 @@
 
 extern int shell_last_status;
 
-int is_delim(char c) {
+int is_space_char(char c) {
     return c == ' ' || c == '\t' || c == '\n';
 }
 
@@ -18,56 +18,61 @@ int is_var_char(char c) {
     return is_var_start(c) || (c >= '0' && c <= '9');
 }
 
-char *expand_seg(const TokenSegment *seg) {
-    const char *s = seg->text ? seg->text : "";
+// подстановка внутри сегмента слова
+char *expand_seg(TokenSegment *seg) {
+    char *s = seg->text ? seg->text : "";
     int n = seg->length;
+    // в одинарных кавычках подстанвоки нет
     if (seg->mode == SEG_SINGLE) {
-        return strndup(s, (size_t)n);
+        return strndup(s, n);
     }
 
     int cap = n * 2 + 32;
     int len = 0;
-    char *out = malloc((size_t)cap);
+    char *out = malloc(sizeof(char) * cap);
     if (!out) {
         return NULL;
     }
 
     for (int i = 0; i < n; ) {
-        const char *add = s + i;
+        char *add = s + i;
         int add_len = 1;
         int step = 1;
         char st[16];
 
         if (s[i] == '\\' && i + 1 < n && (s[i + 1] == '$' || s[i + 1] == '\\')) {
+            // пропуск экранированных символов
             add = s + i + 1;
             step = 2;
         } else if (s[i] == '$' && i + 1 < n && s[i + 1] == '?') {
+            // возвращаем последний статус шелла
             add_len = snprintf(st, sizeof(st), "%d", shell_last_status);
             add = st;
             step = 2;
         } else if (s[i] == '$' && i + 1 < n && is_var_start(s[i + 1])) {
+            // вместо имени переменной подставляем её значение
             int e = i + 2;
-            while (e < n && is_var_char(s[e])) {
+            while (e < n && is_var_char(s[e])) { // скипаем имя
                 e++;
             }
-            char *name = strndup(s + i + 1, (size_t)(e - i - 1));
-            const char *val = name ? get_var_value(name) : NULL;
+            char *name = strndup(s + i + 1, (e - i - 1)); // копируем его
+            char *val = name ? get_var_value(name) : NULL; // ищем значение
             free(name);
-            add = val ? val : "";
-            add_len = (int)strlen(add);
+            add = val ? val : ""; // добавляем
+            add_len = strlen(add);
             step = e - i;
         }
 
         if (len + add_len + 1 > cap) {
             cap = (cap + add_len + 1) * 2;
-            char *t = realloc(out, (size_t)cap);
+            char *t = realloc(out, sizeof(char) * cap);
             if (!t) {
                 free(out);
                 return NULL;
             }
             out = t;
         }
-        memcpy(out + len, add, (size_t)add_len);
+        memcpy(out + len, add, add_len); // добавляем часть строки с подставленными переменными
         len += add_len;
         i += step;
     }
@@ -75,8 +80,9 @@ char *expand_seg(const TokenSegment *seg) {
     return out;
 }
 
+
 int push_word(char ***arr, int *n, char *s) {
-    char **t = realloc(*arr, sizeof(char *) * (size_t)(*n + 2));
+    char **t = realloc(*arr, sizeof(char *) * (*n + 2));
     if (!t) {
         return -1;
     }
@@ -86,7 +92,8 @@ int push_word(char ***arr, int *n, char *s) {
     return 0;
 }
 
-int expand_word_expr(const WordExpr *w, int split, char ***out_words, int *out_count) {
+// обрабатывает целое слово, состоящее из >= 1 сегмента
+int expand_word_expr(WordExpr *w, int split, char ***out_words, int *out_count) {
     *out_words = NULL;
     *out_count = 0;
     if (!w) {
@@ -98,22 +105,25 @@ int expand_word_expr(const WordExpr *w, int split, char ***out_words, int *out_c
     int nw = 0;
     int quoted = 0;
 
-    for (int s = 0; s < (int)w->seg_len; ++s) {
-        const TokenSegment *seg = &w->segs[s];
+    for (int s = 0; s < w->seg_len; ++s) {
+        TokenSegment *seg = &w->segs[s];
+        // обработали сегмент
         char *exp = expand_seg(seg);
         if (!exp) {
             free_argv(words);
             free(cur);
             return -1;
         }
+        // запоминаем кавычки
         if (seg->mode != SEG_NONE) {
             quoted = 1;
         }
 
+        // разбиение запрещено или мы в кавычках
         if (!split || seg->mode != SEG_NONE) {
-            int cl = cur ? (int)strlen(cur) : 0;
-            int el = (int)strlen(exp);
-            char *t = realloc(cur, (size_t)(cl + el + 1));
+            int cl = cur ? strlen(cur) : 0;
+            int el = strlen(exp);
+            char *t = realloc(cur, sizeof(char) * (cl + el + 1));
             if (!t) {
                 free(exp);
                 free(cur);
@@ -121,13 +131,14 @@ int expand_word_expr(const WordExpr *w, int split, char ***out_words, int *out_c
                 return -1;
             }
             cur = t;
-            memcpy(cur + cl, exp, (size_t)el + 1);
+            memcpy(cur + cl, exp, el + 1);
             free(exp);
             continue;
         }
 
+        // разбиение разрешено
         for (char *p = exp; *p; ) {
-            if (is_delim(*p)) {
+            if (is_space_char(*p)) {
                 if (cur || quoted) {
                     char *item = cur ? cur : strdup("");
                     if (!item || push_word(&words, &nw, item) != 0) {
@@ -139,17 +150,18 @@ int expand_word_expr(const WordExpr *w, int split, char ***out_words, int *out_c
                     cur = NULL;
                     quoted = 0;
                 }
-                while (*p && is_delim(*p)) {
+                // собираем следующий аргумент
+                while (*p && is_space_char(*p)) {
                     p++;
                 }
             } else {
                 char *q = p;
-                while (*q && !is_delim(*q)) {
+                while (*q && !is_space_char(*q)) {
                     q++;
                 }
-                int cl = cur ? (int)strlen(cur) : 0;
-                int pl = (int)(q - p);
-                char *t = realloc(cur, (size_t)(cl + pl + 1));
+                int cl = cur ? strlen(cur) : 0;
+                int pl = q - p;
+                char *t = realloc(cur, sizeof(char) * (cl + pl + 1));
                 if (!t) {
                     free(exp);
                     free(cur);
@@ -157,7 +169,7 @@ int expand_word_expr(const WordExpr *w, int split, char ***out_words, int *out_c
                     return -1;
                 }
                 cur = t;
-                memcpy(cur + cl, p, (size_t)pl);
+                memcpy(cur + cl, p, pl);
                 cur[cl + pl] = '\0';
                 p = q;
             }
@@ -172,7 +184,7 @@ int expand_word_expr(const WordExpr *w, int split, char ***out_words, int *out_c
             free_argv(words);
             return -1;
         }
-    } else if (cur || quoted) {
+    } else if (cur || quoted) { // дооюраюатываем последний аргумент
         char *item = cur ? cur : strdup("");
         if (!item || push_word(&words, &nw, item) != 0) {
             free(item);
@@ -181,15 +193,18 @@ int expand_word_expr(const WordExpr *w, int split, char ***out_words, int *out_c
         }
     }
 
+    // передаём результаты
     *out_words = words;
     *out_count = nw;
     return 0;
 }
 
-char **build_simple_argv(const ExprNode *node, int *out_argc) {
+// формируем массив аргументов простой команды
+char **build_simple_argv(ExprNode *node, int *out_argc) {
     if (out_argc) {
         *out_argc = 0;
     }
+
     if (!node || node->type != NODE_SIMPLE || !node->simple.args) {
         return NULL;
     }
@@ -199,10 +214,12 @@ char **build_simple_argv(const ExprNode *node, int *out_argc) {
     for (int i = 0; i < node->simple.argc; ++i) {
         char **ws = NULL;
         int n = 0;
+        // обрабатываем аргумент
         if (expand_word_expr(&node->simple.args[i], 1, &ws, &n) != 0) {
             free_argv(argv);
             return NULL;
         }
+        // добавляем аргументы в аргв
         for (int k = 0; k < n; ++k) {
             if (push_word(&argv, &argc, ws[k]) != 0) {
                 for (int r = k; r < n; ++r) {

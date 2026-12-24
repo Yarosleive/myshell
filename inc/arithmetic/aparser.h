@@ -15,7 +15,7 @@ typedef struct {
 void aparser_init(AParser *parser, ATokenlist *tokens);
 AToken *aparser_peek(AParser *parser);
 AToken *aparser_advance(AParser *parser);
-int aparser_check(const AParser *parser, ATokenType type);
+int aparser_check(AParser *parser, ATokenType type);
 int aparser_match(AParser *parser, ATokenType type);
 void aparser_set_error(AParser *parser, char *msg);
 

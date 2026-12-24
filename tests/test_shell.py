@@ -2,6 +2,8 @@
 
 import os
 import pathlib
+import resource
+import re
 import signal
 import subprocess
 import tempfile
@@ -193,6 +195,51 @@ class ShellTests(unittest.TestCase):
     def test_builtin_test_negative_numbers(self):
         """Проверяет сравнение отрицательных чисел."""
         self.assertEqual(self.run_shell("test -3 -lt 0").returncode, 0)
+
+    def test_ulimit_reports_soft_limits(self):
+        """Проверяет вывод мягких лимитов в нужных единицах."""
+        for option, limit, divisor in (
+            ("-n", resource.RLIMIT_NOFILE, 1),
+            ("-t", resource.RLIMIT_CPU, 1),
+            ("-v", resource.RLIMIT_AS, 1024),
+        ):
+            with self.subTest(option=option):
+                soft, _ = resource.getrlimit(limit)
+                expected = "unlimited" if soft == resource.RLIM_INFINITY else str(soft // divisor)
+                result = self.run_shell(f"ulimit {option}")
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.strip(), expected)
+                self.assertEqual(result.stderr, "")
+
+    def test_ulimit_sets_and_inherits_limit(self):
+        """Проверяет установку лимита и его наследование дочерним процессом."""
+        _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        limit = 64
+        if hard != resource.RLIM_INFINITY:
+            limit = min(limit, hard)
+        result = self.run_shell(
+            f"ulimit -n {limit}; ulimit -n; sh -c 'ulimit -n'"
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, f"{limit}\n{limit}\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_ulimit_invalid_arguments(self):
+        """Проверяет диагностику при неверных аргументах и переполнении."""
+        for command in (
+            "ulimit",
+            "ulimit -z",
+            "ulimit -n -1",
+            "ulimit -n ''",
+            "ulimit -n ' -1'",
+            "ulimit -n abc",
+            "ulimit -n 64 extra",
+            "ulimit -v 18014398509481984",
+        ):
+            with self.subTest(command=command):
+                result = self.run_shell(command)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("ulimit:", result.stderr)
 
     def test_let_arithmetic_and_assignments(self):
         """Проверяет приоритеты и составные присваивания."""
@@ -502,6 +549,65 @@ class ShellTests(unittest.TestCase):
         result = self.run_shell(stdin="echo before |\n")
         self.assertEqual(result.returncode, 2)
         self.assertNotEqual(result.stderr, "")
+
+    def assert_time_report(self, stderr):
+        """Проверяет формат трёх строк отчёта time."""
+        for name in ("real", "user", "sys"):
+            self.assertRegex(stderr, rf"(?m)^{name}\s+\d+m\d+\.\d{{3}}s$")
+
+    def test_time_pipeline_reports_to_stderr(self):
+        """Измеряется весь конвейер, его вывод остаётся в stdout."""
+        result = self.run_shell("time printf abc | cat")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "abc")
+        self.assert_time_report(result.stderr)
+
+    def test_time_preserves_pipeline_status(self):
+        """Статус определяется последней командой конвейера."""
+        result = self.run_shell("time true | false")
+        self.assertEqual(result.returncode, 1)
+        self.assert_time_report(result.stderr)
+
+    def test_time_negated_pipeline(self):
+        """time ! возвращает инвертированный статус конвейера."""
+        result = self.run_shell("time ! false | true")
+        self.assertEqual(result.returncode, 1)
+        self.assert_time_report(result.stderr)
+
+    def test_time_subshell(self):
+        """Время охватывает обе команды внутри скобок."""
+        result = self.run_shell("time (sleep 0.1; printf done)")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "done")
+        self.assert_time_report(result.stderr)
+        match = re.search(r"(?m)^real\s+(\d+)m(\d+)\.(\d{3})s$", result.stderr)
+        self.assertIsNotNone(match)
+        minutes, seconds, milliseconds = map(int, match.groups())
+        self.assertGreaterEqual(minutes * 60 + seconds + milliseconds / 1000, 0.08)
+
+    def test_time_is_ordinary_word_in_arguments(self):
+        """В аргументах time остаётся обычным словом."""
+        result = self.run_shell("echo time")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "time\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_quoted_time_is_not_reserved(self):
+        """Кавычки отменяют значение зарезервированного слова."""
+        result = subprocess.run(
+            [str(self.shell), "--dump-ast", "-c", "'time' echo hello"],
+            cwd=self.cwd, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("NODE_SIMPLE", result.stdout)
+        self.assertNotIn("NODE_TIME", result.stdout)
+
+    def test_time_background_wait(self):
+        """Фоновый конвейер выдаёт отчёт после завершения."""
+        result = self.run_shell("time printf done | cat & wait")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("done", result.stdout)
+        self.assert_time_report(result.stderr)
 
     def test_exec_replaces_shell(self):
         result = self.run_shell("exec printf replaced")

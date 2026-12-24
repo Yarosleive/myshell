@@ -76,12 +76,13 @@ int alexer_match(ALexer *lexer, char expected) {
 	return !alexer_at_end(lexer) && alexer_peek(lexer, 0) == expected;
 }
 
+// читаем слово
 AToken alexer_read_identifier(ALexer *lexer) {
 	int start = lexer->pos;
 
 	while (!alexer_at_end(lexer)) {
 		char c = alexer_peek(lexer, 0);
-		if (isalnum((unsigned char)c) || c == '_') {
+		if (isalnum(c) || c == '_') {
 			alexer_advance(lexer, 1);
 		} else {
 			break;
@@ -91,6 +92,7 @@ AToken alexer_read_identifier(ALexer *lexer) {
 	return amake_token(ATOKEN_IDENT, lexer->input + start, lexer->pos - start, 0);
 }
 
+// читаем число
 AToken alexer_read_number(ALexer *lexer) {
 	int start = lexer->pos;
 
@@ -98,7 +100,7 @@ AToken alexer_read_number(ALexer *lexer) {
 		alexer_advance(lexer, 1);
 	}
 
-	// В let дроби не поддерживаются: если сразу идёт '.', это синтаксическая ошибка
+	// В let дроби не поддерживаются
 	if (alexer_match(lexer, '.')) {
 		alexer_advance(lexer, 1);
 		while (!alexer_at_end(lexer) && isdigit((unsigned char)alexer_peek(lexer, 0))) {
@@ -108,17 +110,17 @@ AToken alexer_read_number(ALexer *lexer) {
 	}
 
 	int length = lexer->pos - start;
-	char *tmp = malloc(sizeof(char) * (size_t)(length + 1));
+	char *tmp = malloc(sizeof(char) * (length + 1));
 	if (!tmp) {
 		return amake_token(ATOKEN_INVALID, lexer->input + start, length, 0);
 	}
 
-	memcpy(tmp, lexer->input + start, (size_t)length);
+	memcpy(tmp, lexer->input + start, length);
 	tmp[length] = '\0';
 
 	errno = 0;
 	char *end = NULL;
-	int64_t parsed = strtoll(tmp, &end, 10);
+	int64_t num = strtoll(tmp, &end, 10);
 	int ok = (errno == 0 && end == tmp + length);
 
 	free(tmp);
@@ -127,7 +129,7 @@ AToken alexer_read_number(ALexer *lexer) {
 		return amake_token(ATOKEN_INVALID, lexer->input + start, length, 0);
 	}
 
-	return amake_token(ATOKEN_NUMBER, lexer->input + start, length, parsed);
+	return amake_token(ATOKEN_NUMBER, lexer->input + start, length, num);
 }
 
 AToken alexer_read_symbol(ALexer *lexer) {
@@ -209,7 +211,8 @@ AToken alexer_read_symbol(ALexer *lexer) {
 }
 
 AToken alexer_next_token(ALexer *lexer) {
-	while (!alexer_at_end(lexer) && isspace((unsigned char)alexer_peek(lexer, 0))) {
+	// пробелы пропускаем
+	while (!alexer_at_end(lexer) && isspace(alexer_peek(lexer, 0))) {
 		alexer_advance(lexer, 1);
 	}
 
@@ -217,13 +220,16 @@ AToken alexer_next_token(ALexer *lexer) {
 		return amake_token(ATOKEN_EOF, lexer->input + lexer->len, 0, 0);
 	}
 
-	unsigned char c = (unsigned char)alexer_peek(lexer, 0);
+	char c = alexer_peek(lexer, 0);
+	// читаем слово
 	if (isalpha(c) || c == '_') {
 		return alexer_read_identifier(lexer);
 	}
+	// читаем число
 	if (isdigit(c)) {
 		return alexer_read_number(lexer);
 	}
+	// читаем оператор
 	return alexer_read_symbol(lexer);
 }
 
@@ -234,7 +240,7 @@ ATokenlist alexer_tokenize(char *input) {
 	ATokenlist tokens;
 	tokens.cap = 16;
 	tokens.len = 0;
-	tokens.data = malloc((size_t)tokens.cap * sizeof(AToken));
+	tokens.data = malloc(tokens.cap * sizeof(AToken));
 	if (!tokens.data) {
 		return tokens;
 	}

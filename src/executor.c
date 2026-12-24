@@ -11,6 +11,9 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <errno.h>
+#include <time.h>
+#include <sys/resource.h>
+#include <sys/time.h>
 
 Jobs job_table = {NULL, NULL, 0};
 int next_job_id = 1;
@@ -18,16 +21,20 @@ Job *current_job = NULL;
 Job *previous_job = NULL;
 extern int is_interactive;
 extern int shell_last_status;
+
+// Фоновый процесс time ждёт завершения команд после остановки и продолжения группы.
+int time_worker = 0;
 DisownedProc *disowned_procs = NULL;
 
 // Является ли функция встроенной
 int is_builtin(char *name) {
-    return (strcmp("echo", name) == 0 || strcmp("cd", name) == 0 || strcmp("pwd", name) == 0 ||
+    return strcmp("echo", name) == 0 || strcmp("cd", name) == 0 || strcmp("pwd", name) == 0 ||
             strcmp("help", name) == 0 || strcmp("exit", name) == 0 || strcmp("jobs", name) == 0 ||
             strcmp("fg", name) == 0 || strcmp("bg", name) == 0 || strcmp("kill", name) == 0 ||
             strcmp("wait", name) == 0 || strcmp("umask", name) == 0 || strcmp("disown", name) == 0 ||
             strcmp("exec", name) == 0 || strcmp("set", name) == 0 || strcmp("unset", name) == 0 ||
-            strcmp("export", name) == 0 || strcmp("test", name) == 0 || strcmp("let", name) == 0);
+            strcmp("export", name) == 0 || strcmp("test", name) == 0 || strcmp("let", name) == 0 ||
+            strcmp("ulimit", name) == 0;
 }
 
 // Игнорируем сигналы
@@ -176,6 +183,8 @@ int execute(ExprNode *node, int bg, char *cmd_line) {
             return execute_subshell(node, bg, cmd_line);
         case NODE_NOT:
             return execute_not(node, bg, cmd_line);
+        case NODE_TIME:
+            return execute_time(node, bg, cmd_line);
         case NODE_GROUP:
             return execute_group(node, bg, cmd_line);
         default:
@@ -415,9 +424,11 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
             } else if (command->type == NODE_GROUP) {
                 redirs = command->group.redirs;
             }
+
             if (apply_redirections(redirs) != 0) {
                 exit(1);
             }
+
             if (i + 1 < count && pipe_stderr[i] && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
                 perror("mysh: dup2");
                 exit(1);
@@ -425,6 +436,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
 
             if (command->type == NODE_SIMPLE) {
                 int argc = 0;
+                // из сегментированных слов строим аргументы
                 char **args = build_simple_argv(command, &argc);
                 if (args == NULL) {
                     exit(1);
@@ -439,8 +451,9 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
                     free_argv(args);
                     exit(builtin_status);
                 }
-
+                // копируем окружение из таблицы переменных
                 char **envp = build_envp();
+
                 if (envp == NULL) {
                     free_argv(args);
                     exit(1);
@@ -507,7 +520,9 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
         int status = 0;
         pid_t waited;
         do {
-            waited = waitpid(pids[i], &status, WUNTRACED);
+            // остановка процесса не должна выводить сообщение time
+            // поэтому даже при остановке ждём
+            waited = waitpid(pids[i], &status, time_worker ? 0 : WUNTRACED);
         } while (waited < 0 && errno == EINTR);
 
         if (waited < 0) {
@@ -555,6 +570,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     }
 
     int argc = 0;
+    // собираем аргументы из сегментированных слов
     char **args = build_simple_argv(node, &argc);
     if (args == NULL) {
         return 1;
@@ -685,7 +701,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     int status = 0;
     pid_t w;
     do {
-        w = waitpid(pid, &status, WUNTRACED);
+        w = waitpid(pid, &status, time_worker ? 0 : WUNTRACED);
     } while (w < 0 && errno == EINTR);
 
     restore_terminal_control(has_tty);
@@ -790,7 +806,7 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
     int status = 0;
     pid_t w;
     do {
-        w = waitpid(pid, &status, WUNTRACED);
+        w = waitpid(pid, &status, time_worker ? 0 : WUNTRACED);
     } while (w < 0 && errno == EINTR);
 
     restore_terminal_control(has_tty);
@@ -814,6 +830,7 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
     return 1;
 }
 
+// инвертируем вернувшееся значение
 int execute_not(ExprNode *node, int bg, char *cmd_line) {
     if (!node || !node->not_expr.inner) {
         return 2;
@@ -822,7 +839,9 @@ int execute_not(ExprNode *node, int bg, char *cmd_line) {
     return (status == 0) ? 1 : 0;
 }
 
+// выполняет список в текущем процессе интерпретатора
 int execute_group(ExprNode *node, int bg, char *cmd_line) {
+    // в фоне выполняемся в дочернем процессе
     if (bg) {
         ExprNode child = {0};
         child.type = NODE_SUBSHELL;
@@ -830,9 +849,14 @@ int execute_group(ExprNode *node, int bg, char *cmd_line) {
         child.subshell.redirs = node->group.redirs;
         return execute_subshell(&child, 1, cmd_line);
     }
+
     if (!node->group.redirs) {
         return execute(node->group.inner, 0, cmd_line);
     }
+
+    /*перенаправления группы без конвейера применяются в самом
+    интерпретаторе с сохранением и восстановлением дескрипторов*/
+
     fflush(NULL);
     int saved_stdout = dup(STDOUT_FILENO);
     int saved_stdin = dup(STDIN_FILENO);
@@ -872,5 +896,82 @@ int execute_group(ExprNode *node, int bg, char *cmd_line) {
     close(saved_stdin);
     close(saved_stderr);
 
+    return status;
+}
+
+// Суммарное процессорное время оболочки и завершённых дочерних процессов
+double usage_seconds(int who, int system_time) {
+    struct rusage usage;
+    if (getrusage(who, &usage) < 0) {
+        return 0;
+    }
+    struct timeval value = system_time ? usage.ru_stime : usage.ru_utime;
+    return value.tv_sec + value.tv_usec / 1000000.0;
+}
+
+void print_time(char *name, double seconds) {
+    if (seconds < 0) {
+        seconds = 0;
+    }
+    long milliseconds = seconds * 1000 + 0.5;
+    fprintf(stderr, "%s\t%ldm%ld.%03lds\n", name, milliseconds / 60000,
+            (milliseconds / 1000) % 60, milliseconds % 1000);
+}
+
+int execute_time(ExprNode *node, int bg, char *cmd_line) {
+    // в фоновом режиме создаём дочернний процесс, который сам считает время
+    if (bg) {
+        fflush(NULL);
+        pid_t pid = fork();
+        if (pid < 0) {
+            perror("mysh: fork");
+            return 1;
+        }
+        if (pid == 0) {
+            if (is_interactive) {
+                setpgid(0, 0);
+            }
+            // Внутренние процессы остаются в группе фонового задания
+            is_interactive = 0;
+            time_worker = 1; // у родителя остаётся 0
+            set_signals_on_default();
+            signal(SIGINT, SIG_IGN);
+            int status = execute_time(node, 0, cmd_line);
+
+            fflush(NULL);
+            _exit(status);
+        }
+        if (is_interactive) {
+            setpgid(pid, pid);
+        }
+        pid_t pgid = is_interactive ? pid : getpgrp();
+        int job_id = add_job(pgid, cmd_line, &pid, 1);
+        printf("[%d] %d\n", job_id, (int)pid);
+        return 0;
+    }
+
+    struct timespec start;
+    struct timespec end;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) < 0) {
+        perror("mysh: clock_gettime");
+        return execute(node->time_expr.inner, 0, cmd_line);
+    }
+    double user_start = usage_seconds(RUSAGE_SELF, 0) + usage_seconds(RUSAGE_CHILDREN, 0);
+    double sys_start = usage_seconds(RUSAGE_SELF, 1) + usage_seconds(RUSAGE_CHILDREN, 1);
+
+    int status = execute(node->time_expr.inner, 0, cmd_line);
+
+    if (clock_gettime(CLOCK_MONOTONIC, &end) < 0) {
+        perror("mysh: clock_gettime");
+        return status;
+    }
+    double real = (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1000000000.0;
+    double user = usage_seconds(RUSAGE_SELF, 0) + usage_seconds(RUSAGE_CHILDREN, 0) - user_start;
+    double sys = usage_seconds(RUSAGE_SELF, 1) + usage_seconds(RUSAGE_CHILDREN, 1) - sys_start;
+
+    fprintf(stderr, "\n");
+    print_time("real", real);
+    print_time("user", user);
+    print_time("sys", sys);
     return status;
 }

@@ -8,9 +8,11 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <limits.h>
 #include <ctype.h>
 #include "vars.h"
 #include "arithmetic/aeval.h"
+#include <sys/resource.h>
 
 extern int is_interactive;
 extern int shell_last_status;
@@ -43,6 +45,7 @@ Builtin builtins[] = {
     {"export", builtin_export},
     {"test", builtin_test},
     {"let", builtin_let},
+    {"ulimit", builtin_ulimit},
     {NULL, NULL}
 };
 
@@ -310,16 +313,6 @@ int builtin_fg(char **args) {
     pid_t shell_pgid = getpgrp();
     int has_tty = is_interactive && isatty(STDIN_FILENO) && (tcgetpgrp(STDIN_FILENO) == shell_pgid);
 
-    // будим
-    if (kill(-job->pgid, SIGCONT) < 0) {
-        fprintf(stderr, "kill sigcount\n");
-        tcsetpgrp(STDIN_FILENO, shell_pgid);
-        return 1;
-    }
-    set_procs_running(job);
-    job->state = JOB_RUNNING;
-    update_job_pointers();
-
     // передаём управление терминалом
     if (has_tty) {
         if (tcsetpgrp(STDIN_FILENO, pgid) < 0) {
@@ -327,6 +320,22 @@ int builtin_fg(char **args) {
             return 1;
         }
     }
+    // будим
+    if (kill(-job->pgid, SIGCONT) < 0) {
+        fprintf(stderr, "kill sigcount\n");
+        tcsetpgrp(STDIN_FILENO, shell_pgid);
+        return 1;
+    }
+
+    set_procs_running(job);
+    job->state = JOB_RUNNING;
+    update_job_pointers();
+
+    pid_t last_pid = 0;
+    for (ProcNode *proc = job->proc_list; proc != NULL; proc = proc->next) {
+        last_pid = proc->pid;
+    }
+    int result = 0;
 
     // стандартная обработка процессов задания
     while (1) {
@@ -344,6 +353,17 @@ int builtin_fg(char **args) {
             perror("waitpid");
             break;
         }
+        if (w == last_pid) {
+            if (WIFEXITED(status)) {
+                result = WEXITSTATUS(status);
+            } else if (WIFSIGNALED(status)) {
+                result = 128 + WTERMSIG(status);
+            }
+        }
+        if (WIFSTOPPED(status)) {
+            result = 128 + WSTOPSIG(status);
+        }
+
         // изменяем состояние процесса
         if (WIFSTOPPED(status)) {
             set_proc_state_by_pid(w, PROC_STOPPED);
@@ -352,7 +372,7 @@ int builtin_fg(char **args) {
         }
 
         Job *cur = find_job_by_id(job_id);
-        if (cur == NULL || calc_job_state(cur) == JOB_DONE) {
+        if (cur == NULL || calc_job_state(cur) == JOB_DONE || calc_job_state(cur) == JOB_STOPPED) {
             break;
         }
     }
@@ -370,7 +390,7 @@ int builtin_fg(char **args) {
                 cur->command ? cur->command : "");
     }
     update_jobs();
-    return 0;
+    return result;
 }
 
 /*Ищем задание в таблицу, отправляем SICCONT, обновляем таблицу*/
@@ -698,19 +718,20 @@ int builtin_wait(char **args) {
 }
 
 
-
+// устанавливаем имя переменной
 int builtin_set(char **args) {
     if (args[1] == NULL || args[2] == NULL || args[3] != NULL) {
         fprintf(stderr, "Should be 2 args: set name value\n");
         return 1;
     }
-    if (var_name_is_ok(args[1]) == 0) {
+    if (var_name_is_ok(args[1]) == 0) { // 1-й аргумент - имя переменной
         fprintf(stderr, "Wrong var name: [A-Za-z_][A-Za-z0-9_]*\n");
         return 1;
     }
-    return set_var_value(args[1], args[2]);
+    return set_var_value(args[1], args[2]); // 2-й аргумент - значение переменной
 }
 
+// удаление функции
 int builtin_unset(char **args) {
     if (args[1] == NULL || args[2] != NULL) {
         fprintf(stderr, "Should be 1 arg: unset name\n");
@@ -723,6 +744,7 @@ int builtin_unset(char **args) {
     return delete_var(args[1]);
 }
 
+// делаем переменную экспортированной
 int builtin_export(char **args) {
     if (args[1] == NULL || args[2] != NULL) {
         fprintf(stderr, "Should be 1 arg: export name\n");
@@ -775,7 +797,16 @@ int is_neg_op(char *op) {
     return strcmp(op, "!") == 0;
 }
 
+//
 int builtin_test(char **args) {
+    /* ! - отрицание результата, -е - файл существует,
+    -f - обычный файл, -d - каталог, -r, -w, -x - доступен
+    для чтения, записи или письма
+    -z - пустая строка, -n - непустая строка, = и != - 
+    равенство и неравенство строк
+    -eq, -ne - числа равны или не равны, -lt, -le - < или <=^
+    -gt, ge - >, >=     */
+
     if (!args || args[1] == NULL) { // пустое выражение считаем ложным
         return 1;
     }
@@ -815,7 +846,7 @@ int builtin_test(char **args) {
             int ok = (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
             return (neg ? !ok : ok) ? 0 : 1;
         } else if (strcmp(args[ind], "-r") == 0) {
-            int ok = (access(path, R_OK) == 0);
+            int ok = (access(path, R_OK) == 0); // access - есть ли доступ
             return (neg ? !ok : ok) ? 0 : 1;
         } else if (strcmp(args[ind], "-w") == 0) {
             int ok = (access(path, W_OK) == 0);
@@ -829,6 +860,7 @@ int builtin_test(char **args) {
             fprintf(stderr, "test: too many arguments\n");
             return 2;
         }
+
         char *line = args[ind + 1];
         if (strcmp(args[ind], "-z") == 0) {
             int ok = (line[0] == '\0');
@@ -837,6 +869,7 @@ int builtin_test(char **args) {
             int ok = (line[0] != '\0');
             return (neg ? !ok : ok) ? 0 : 1;
         }
+
         fprintf(stderr, "test: %s: unary operator expected\n", args[ind]);
         return 2;
     } else if (args[ind + 2] == NULL) {
@@ -847,8 +880,10 @@ int builtin_test(char **args) {
             fprintf(stderr, "test: too many arguments\n");
             return 2;
         }
+
         char *line1 = args[ind];
         char *line2 = args[ind + 2];
+
         if (strcmp(args[ind + 1], "=") == 0) {
             int ok = (strcmp(line1, line2) == 0);
             return (neg ? !ok : ok) ? 0 : 1;
@@ -856,17 +891,20 @@ int builtin_test(char **args) {
             int ok = (strcmp(line1, line2) != 0);
             return (neg ? !ok : ok) ? 0 : 1;
         }
+
         fprintf(stderr, "test: %s: binary operator expected\n", args[ind + 1]);
         return 2;
     } else if (is_num_op(args[ind + 1])) {
         if (args[ind + 3] != NULL) {
             fprintf(stderr, "test: too many arguments\n");
             return 2;
+
         }
         if (is_num(args[ind]) == 0 || is_num(args[ind + 2]) == 0) {
             fprintf(stderr, "test: not num operands for num operation\n");
             return 2;
         }
+
         int n1 = atoi(args[ind]);
         int n2 = atoi(args[ind + 2]);
 
@@ -895,11 +933,13 @@ int builtin_test(char **args) {
     return 2;
 }
 
+
 int builtin_let(char **args) {
     if (!args[1]) {
         fprintf(stderr, "let: expected an expression\n");
         return 1;
     }
+
     int64_t value = 0;
     for (int i = 1; args[i]; ++i) {
         char *error = NULL;
@@ -919,4 +959,84 @@ int builtin_let(char **args) {
         return 0;
     }
     return 1;
+}
+
+// получение или задание ресурсов процесса
+int builtin_ulimit(char **args) {
+    if (args[1] == NULL) {
+        fprintf(stderr, "ulimit: usage: ulimit (-n | -t | -v) [value]\n");
+        return 1;
+    }
+
+    /*Выбор ресурса
+    -n - число открытых файловых дескрипторов
+    -t - процессорное время в секундах ( RLIMIT_CPU)
+    -v -объём виртуальной памяти в КиБ ( RLIMIT_AS)  */
+    int res;
+    if (strcmp(args[1], "-n") == 0) {
+        res = RLIMIT_NOFILE;
+    } else if (strcmp(args[1], "-t") == 0) {
+        res = RLIMIT_CPU;
+    } else if (strcmp(args[1], "-v") == 0) {
+        res = RLIMIT_AS;
+    } else {
+        fprintf(stderr, "ulimit: usage: ulimit (-n | -t | -v) [value]\n");
+        return 1;
+    }
+
+    struct rlimit rl; // 2 поля - мягкое и жёсткое ограничение
+    if (getrlimit(res, &rl) != 0) {
+        perror("ulimit: getrlimit");
+        return 1;
+    }
+
+    if (args[2] == NULL) {
+        if (rl.rlim_cur == RLIM_INFINITY) { // ограничений нет
+            printf("unlimited\n");
+        } else {
+            // при -v из байтов переводим значение в килобайты
+            rlim_t shown = (res == RLIMIT_AS) ? (rl.rlim_cur / 1024) : rl.rlim_cur;
+            printf("%llu\n", shown);
+        }
+        return 0;
+    }
+
+    if (args[3] != NULL) {
+        fprintf(stderr, "ulimit: too many arguments\n");
+        return 1;
+    }
+
+    unsigned long long value;
+    if (strcmp(args[2], "unlimited") == 0) {
+        value = RLIM_INFINITY;
+    } else if (args[2][0] == '\0' || args[2][0] == '-' || isspace(args[2][0])) {
+        fprintf(stderr, "ulimit: invalid number: %s\n", args[2]);
+        return 1;
+    } else {
+        errno = 0;
+        char *end = NULL;
+        value = strtoull(args[2], &end, 10);
+        if (errno != 0 || end == args[2] || *end != '\0') {
+            fprintf(stderr, "ulimit: invalid number: %s\n", args[2]);
+            return 1;
+        }
+        if (res == RLIMIT_AS) {
+            // для -v килобайты в байты переводим
+            if (value > ULLONG_MAX / 1024ULL) {
+                fprintf(stderr, "ulimit: value out of range: %s\n", args[2]);
+                return 1;
+            }
+            value *= 1024ULL;
+        }
+    }
+
+    rl.rlim_cur = value;
+    rl.rlim_max = value;
+
+    if (setrlimit(res, &rl) != 0) {
+        perror("ulimit: setrlimit");
+        return 1;
+    }
+
+    return 0;
 }

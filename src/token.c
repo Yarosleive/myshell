@@ -14,12 +14,13 @@ Token make_token(TokenType type, char *value, int length) {
     return token;
 }
 
+// добавляем сегмент в конец токена
 int token_add_segment(Token *token, const char *text, int length, SegmentMode mode) {
     if (!token) {
         return -1;
     }
 
-    // resize seg_len seg_cap
+    // увеличиваем макс кол-во сегментов
     if (token->seg_len >= token->seg_cap) {
         int new_cap = token->seg_cap == 0 ? 4 : token->seg_cap * 2;
         TokenSegment *new_segs = realloc(token->segs, sizeof(TokenSegment) * new_cap);
@@ -60,6 +61,7 @@ void token_get_value(Token *token) {
         return;
     }
 
+    // собираем длину
     int total = 0;
     for (int i = 0; i < token->seg_len; ++i) {
         total += token->segs[i].length;
@@ -73,6 +75,7 @@ void token_get_value(Token *token) {
     int pos = 0;
     for (int i = 0; i < token->seg_len; ++i) {
         if (token->segs[i].length > 0 && token->segs[i].text) {
+            // копируем текст сегмента
             memcpy(buf + pos, token->segs[i].text, token->segs[i].length);
             pos += token->segs[i].length;
         }
@@ -83,6 +86,7 @@ void token_get_value(Token *token) {
     token->length = pos;
 }
 
+// создаем массив токенов
 void init_tokenlist(Tokenlist *list, int cap) {
     if (!list) {
         return;
@@ -95,6 +99,7 @@ void init_tokenlist(Tokenlist *list, int cap) {
     list->cap = list->data ? cap : 0;
 }
 
+// добавление в массив токенов
 int tokenlist_push(Tokenlist *list, Token token) {
     if (!list) {
         return -1;
@@ -112,11 +117,13 @@ int tokenlist_push(Tokenlist *list, Token token) {
     return 0;
 }
 
+// освобождение токена
 void free_token(Token *token) {
     if (!token) {
         return;
     }
 
+    // освобождаем сегменты
     if (token->segs) {
         for (int i = 0; i < token->seg_len; ++i) {
             free(token->segs[i].text);
@@ -134,6 +141,7 @@ void free_token(Token *token) {
     token->length = 0;
 }
 
+// освобождаем массив токенов
 void free_tokenlist(Tokenlist *list) {
     if (!list) {
         return;

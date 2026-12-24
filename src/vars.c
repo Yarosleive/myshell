@@ -20,13 +20,15 @@ uint64_t hash(const char *s) { // djb2a
 
 void init_var_table(void) {
     vars.capacity = INIT_VAR_TABLE_SIZE;
-    // calloc для 0-й, чтобы пустые указ-ли были NULL
+    // calloc, чтобы пустые указ-ли были NULL
     vars.buckets = calloc(INIT_VAR_TABLE_SIZE, sizeof(VarNode *));
     if (vars.buckets == NULL) {
         perror("calloc");
         exit(1);
     }
     vars.count = 0;
+
+    load_env();
 }
 
 // копируем из environ в таблицу переменных унаследованные переменные окружения
@@ -34,6 +36,7 @@ void load_env(void) {
     if (environ == NULL) {
         return;
     }
+    // В environ переменные хранятся в виде ИМЯ=ЗНАЧЕНИЕ
     for (int i = 0; environ[i] != NULL; ++i) {
         char *entry = environ[i];
         char *eq = strchr(entry, '=');
@@ -63,6 +66,7 @@ void load_env(void) {
     }
 }
 
+// создаём ноду переменной
 VarNode *make_var_node(char *name, char *value) {
     VarNode *var = malloc(sizeof(VarNode));
     if (var == NULL) {
@@ -77,6 +81,7 @@ VarNode *make_var_node(char *name, char *value) {
     return var;
 }
 
+// чистим ноду переменной
 void free_var_node(VarNode *var) {
     VarNode *prev = NULL;
     VarNode *cur = var;
@@ -89,6 +94,7 @@ void free_var_node(VarNode *var) {
     }
 }
 
+// чистим таблицу
 void free_var_table(void) {
     for (int i = 0; i < vars.capacity; ++i) {
         if (vars.buckets[i] != NULL) {
@@ -115,6 +121,7 @@ int var_name_is_ok(char *name) {
     return 1;
 }
 
+// Получаем значение переменной
 char *get_var_value(char *name) {
     int ind = hash(name) % vars.capacity;
     VarNode *cur = vars.buckets[ind];
@@ -134,8 +141,9 @@ int set_var_value(char *name, char *value) {
         return -1;
     }
     int ind = hash(name) % vars.capacity;
-    VarNode *cur = vars.buckets[ind];
+    VarNode *cur = vars.buckets[ind]; // находим ячеку по хэшу
     VarNode *prev = NULL;
+    // проходимся по списку
     while (cur != NULL) {
         if (strcmp(name, cur->name) == 0) {
             free(cur->value);
@@ -146,14 +154,15 @@ int set_var_value(char *name, char *value) {
         cur = cur->next;
     }
     
-    if (prev == NULL) {
+    if (prev == NULL) { // 1-я нода в ячейке
         vars.buckets[ind] = make_var_node(name, value);
-    } else {
+    } else { // добавление в список
         prev->next = make_var_node(name, value);
     }
 
     ++(vars.count);
 
+    // таблица заполнена на 3/4 - рехэш и увеличение
     if ((vars.count + 1)  * 4 >= 3 * vars.capacity) {
         rehash_table(vars.capacity * 2);
     }
@@ -187,6 +196,7 @@ int delete_var(char *name) {
     return 1;
 }
 
+// создаём новую таблицу, заполняем её, делаем основной, удаляем старую
 void rehash_table(int new_cap) {
     VarNode **new_buckets = calloc(new_cap, sizeof(VarNode *));
     if (new_buckets == NULL) {
@@ -209,6 +219,7 @@ void rehash_table(int new_cap) {
     vars.capacity = new_cap;
 }
 
+// поиск переменной по имени
 VarNode *find_var_by_name(char *name) {
     int ind = hash(name) % vars.capacity;
     VarNode *cur = vars.buckets[ind];
@@ -221,6 +232,7 @@ VarNode *find_var_by_name(char *name) {
     return NULL;
 }
 
+// устанавливаем переменной флаг "exported"
 int set_var_exported(char *name) {
     VarNode *var = find_var_by_name(name);
     if (var == NULL) {
@@ -231,6 +243,7 @@ int set_var_exported(char *name) {
     return 0;
 }
 
+// подсчёт экпортрованных переменных
 int count_exported_vars(void) {
     int n = 0;
     for (int i = 0; i < vars.capacity; ++i) {
@@ -245,9 +258,10 @@ int count_exported_vars(void) {
     return n;
 }
 
+// создаём массив строк окружения по шаблому ИМЯ=ЗНАЧЕНИЕ
 char **build_envp(void) {
     int n = count_exported_vars();
-    char **envp = calloc(n + 1, sizeof(char *));
+    char **envp = malloc(sizeof(char *) * (n + 1));
     if (envp == NULL) {
         perror("calloc");
         return NULL;
@@ -262,7 +276,7 @@ char **build_envp(void) {
             }
             size_t name_len = strlen(cur->name);
             size_t val_len = strlen(cur->value);
-            char *entry = malloc(name_len + val_len + 2); // '=' и '\0'
+            char *entry = malloc(name_len + val_len + 2); // = и \0
             if (entry == NULL) {
                 perror("malloc");
                 for (int j = 0; j < idx; ++j) {
@@ -283,6 +297,7 @@ char **build_envp(void) {
     return envp;
 }
 
+// освобождаем массив строк 
 void free_envp(char **envp) {
     if (envp == NULL) {
         return;

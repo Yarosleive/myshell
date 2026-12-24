@@ -66,11 +66,11 @@ Token next_token(Lexer *lexer) {
             advance(lexer, 1);
             return make_token(TOKEN_NEWLINE, NULL, 0);
         }
-        if (c == '#') {
+        if (c == '#') { // комменты скипаем
             while (!at_end(lexer) && peek(lexer, 0) != '\n') {
                 advance(lexer, 1);
             }
-        } else if (isspace((unsigned char)c)) {
+        } else if (isspace((unsigned char)c)) { // пробелы - скип
             advance(lexer, 1);
         } else {
             break;
@@ -94,15 +94,18 @@ Token next_token(Lexer *lexer) {
     return read_operator(lexer);
 }
 
+// читаем сегмент-цитату и в out_mode передаем тип сегмента
 char *read_quote(Lexer *lexer, SegmentMode *out_mode) {
     char quote = peek(lexer, 0);
     *out_mode = (quote == '\'') ? SEG_SINGLE : SEG_DOUBLE;
     advance(lexer, 1);
 
     int start = lexer->pos;
+    // дохлжим до конца цитаты
     while (!at_end(lexer) && peek(lexer, 0) != quote) {
         if (quote == '"' && peek(lexer, 0) == '\\') {
             char next = peek(lexer, 1);
+            // экранируем сиволы внутри двойных кавычек
             if (next == '\\' || next == '"' || next == '$') {
                 advance(lexer, 1);
             }
@@ -125,19 +128,20 @@ char *read_quote(Lexer *lexer, SegmentMode *out_mode) {
         exit(1);
     }
 
+    // прохожимся во второй раз и добавляем слово в сегмент
     int j = 0;
     for (int i = start; i < end; ++i) {
         // экранирование
         if (quote == '"' && lexer->input[i] == '\\') {
             char next = lexer->input[i + 1];
-            if (next == '\\') {
+            if (next == '\\') { // добавляем '/' в строке
                 word[j++] = '\\';
                 word[j++] = '\\';
                 ++i;
                 continue;
             }
             if (next == '"') {
-                word[j++] = next;
+                word[j++] = next; // добавляем кавычку в строку
                 ++i;
                 continue;
             }
@@ -178,11 +182,13 @@ Token read_word(Lexer *lexer) {
 
         if (c == '\'' || c == '"') {
             // сбрасываем уже порчитанное перед чтением цитаты
+            // так как может быть abc'...'
             if (flush_plain(&token, &plain, &plain_len) != 0) {
                 perror("Lexer: realloc failed");
                 lexer->has_error = 1;
             }
 
+            // читаем выражение в кавычках
             SegmentMode mode = SEG_NONE;
             char *part = read_quote(lexer, &mode);
             if (lexer->has_error) {
@@ -201,6 +207,7 @@ Token read_word(Lexer *lexer) {
             continue;
         } else if (c == '\\') { // экранирование
             advance(lexer, 1);
+
             if (at_end(lexer)) {
                 c = '\\';
             } else if (peek(lexer, 0) == '\n') {
@@ -209,7 +216,9 @@ Token read_word(Lexer *lexer) {
             } else {
                 c = peek(lexer, 0);
                 advance(lexer, 1);
+                // экранирование зарезервированных слов
                 if (isspace(c) || c == '{' || c == '}' || c == '!') {
+                    // добавляем слово-сегмент до экранирования и сегмент экранированное слово
                     if (flush_plain(&token, &plain, &plain_len) != 0 ||
                         token_add_segment(&token, &c, 1, SEG_SINGLE) != 0) {
                         free(plain);
@@ -219,7 +228,7 @@ Token read_word(Lexer *lexer) {
                     }
                     continue;
                 }
-                if (c == '$' || c == '\\') {
+                if (c == '$' || c == '\\') { // добавляем '\' и не делаем континью
                     if (plain_len + 3 > plain_cap) {
                         int new_cap = plain_cap * 2;
                         char *new_plain = realloc(plain, new_cap);
@@ -252,6 +261,7 @@ Token read_word(Lexer *lexer) {
         plain[plain_len++] = c;
     }
 
+    // сбрасываем оставшийся сегмент
     if (flush_plain(&token, &plain, &plain_len) != 0) {
         perror("Lexer: realloc failed");
         lexer->has_error = 1;
@@ -264,38 +274,89 @@ Token read_word(Lexer *lexer) {
 
 // сегмент SEG_NONE для оператора
 Token read_operator(Lexer *lexer) {
-    static const struct {
-        const char *text;
-        TokenType type;
-    } operators[] = {
-        {"&>>", TOKEN_AMPERSAND_GG},
-        {"|&", TOKEN_PIPE_ERR}, {"||", TOKEN_OR_IF}, {"&&", TOKEN_AND_IF},
-        {"&>", TOKEN_AMPERSAND_GREATER}, {">>", TOKEN_GG}, {"<>", TOKEN_LESS_GREATER},
-        {"|", TOKEN_PIPE}, {"&", TOKEN_AMPERSAND}, {";", TOKEN_SEMICOLON},
-        {"(", TOKEN_LPAREN}, {")", TOKEN_RPAREN}, {"<", TOKEN_LESS}, {">", TOKEN_GREATER}
-    };
-    for (int i = 0; i < (int)(sizeof(operators) / sizeof(operators[0])); ++i) {
-        int len = (int)strlen(operators[i].text);
-        if (strncmp(lexer->input + lexer->pos, operators[i].text, len) != 0) {
-            continue;
-        }
-        advance(lexer, len);
-        char *text = strdup(operators[i].text);
-        if (text == NULL) {
-            perror("Lexer: strdup failed");
-            lexer->has_error = 1;
+    TokenType type;
+    int len = 1;
+
+    switch (peek(lexer, 0)) {
+        case '|':
+            if (peek(lexer, 1) == '&') {
+                type = TOKEN_PIPE_ERR;
+                len = 2;
+            } else if (peek(lexer, 1) == '|') {
+                type = TOKEN_OR_IF;
+                len = 2;
+            } else {
+                type = TOKEN_PIPE;
+            }
+            break;
+
+        case '&':
+            if (peek(lexer, 1) == '>') {
+                if (peek(lexer, 2) == '>') {
+                    type = TOKEN_AMPERSAND_GG;
+                    len = 3;
+                } else {
+                    type = TOKEN_AMPERSAND_GREATER;
+                    len = 2;
+                }
+            } else if (peek(lexer, 1) == '&') {
+                type = TOKEN_AND_IF;
+                len = 2;
+            } else {
+                type = TOKEN_AMPERSAND;
+            }
+            break;
+
+        case '>':
+            if (peek(lexer, 1) == '>') {
+                type = TOKEN_GG;
+                len = 2;
+            } else {
+                type = TOKEN_GREATER;
+            }
+            break;
+
+        case '<':
+            if (peek(lexer, 1) == '>') {
+                type = TOKEN_LESS_GREATER;
+                len = 2;
+            } else {
+                type = TOKEN_LESS;
+            }
+            break;
+
+        case ';':
+            type = TOKEN_SEMICOLON;
+            break;
+
+        case '(':
+            type = TOKEN_LPAREN;
+            break;
+
+        case ')':
+            type = TOKEN_RPAREN;
+            break;
+
+        default:
+            lexer_error(lexer, "unknown operator");
             return make_token(TOKEN_EOF, NULL, 0);
-        }
-        Token token = make_token(operators[i].type, text, len);
-        if (token_add_segment(&token, text, len, SEG_NONE) != 0) {
-            free_token(&token);
-            lexer->has_error = 1;
-            return make_token(TOKEN_EOF, NULL, 0);
-        }
-        return token;
     }
-    lexer_error(lexer, "unknown operator");
-    return make_token(TOKEN_EOF, NULL, 0);
+
+    char *text = strndup(lexer->input + lexer->pos, len);
+    if (text == NULL) {
+        perror("Lexer: strdup failed");
+        lexer->has_error = 1;
+        return make_token(TOKEN_EOF, NULL, 0);
+    }
+    advance(lexer, len);
+
+    Token token = make_token(type, text, len);
+    if (token_add_segment(&token, text, len, SEG_NONE) != 0) {
+        free_token(&token);
+        lexer->has_error = 1;
+        return make_token(TOKEN_EOF, NULL, 0);
+    }
+    return token;
 }
 
 char peek(Lexer *lexer, int offset) {

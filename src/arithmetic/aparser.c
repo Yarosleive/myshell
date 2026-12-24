@@ -4,20 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char *aparser_strdup(char *src) {
-	if (!src) {
-		return NULL;
-	}
-	size_t len = strlen(src);
-	char *copy = malloc(len + 1);
-	if (!copy) {
-		return NULL;
-	}
-	memcpy(copy, src, len + 1);
-	return copy;
-}
-
-static int is_equal_op(ATokenType type) {
+int is_equal_op(ATokenType type) {
 	return type == ATOKEN_EQUAL ||
         type == ATOKEN_PLUS_EQUAL ||
         type == ATOKEN_MINUS_EQUAL ||
@@ -47,7 +34,7 @@ AToken *aparser_peek(AParser *parser) {
 }
 
 AToken *aparser_advance(AParser *parser) {
-	const AToken *token = aparser_peek(parser);
+	AToken *token = aparser_peek(parser);
 	if (parser && parser->tokens && parser->pos < parser->tokens->len) {
 		if (token && token->type != ATOKEN_EOF) {
 			parser->pos++;
@@ -56,8 +43,8 @@ AToken *aparser_advance(AParser *parser) {
 	return token;
 }
 
-int aparser_check(const AParser *parser, ATokenType type) {
-	const AToken *token = aparser_peek(parser);
+int aparser_check(AParser *parser, ATokenType type) {
+	AToken *token = aparser_peek(parser);
 	return token && token->type == type;
 }
 
@@ -96,7 +83,7 @@ AASTNode *anew_variable(char *name) {
 		return NULL;
 	}
 	node->type = AAST_VARIABLE;
-	node->var.name = aparser_strdup(name);
+	node->var.name = strdup(name);
 	if (name && !node->var.name) {
 		free(node);
 		return NULL;
@@ -138,7 +125,7 @@ AASTNode *anew_equal(ATokenType op, char *name, AASTNode *right) {
 	}
 	node->type = AAST_EQUAL;
 	node->equal.op = op;
-	node->equal.name = aparser_strdup(name);
+	node->equal.name = strdup(name);
 	if (name && !node->equal.name) {
 		aast_free(right);
 		free(node);
@@ -152,6 +139,7 @@ AASTNode *parse_expr(AParser *parser) {
 	return parse_equal(parser);
 }
 
+// =, +=, -=, *=, /=, %=. Создаёт Aast_equal
 AASTNode *parse_equal(AParser *parser) {
 	AASTNode *left = parse_or(parser);
 	if (!left || parser->has_error) {
@@ -182,6 +170,7 @@ AASTNode *parse_equal(AParser *parser) {
 	return node;
 }
 
+// ||. Создаёт Aast_binary
 AASTNode *parse_or(AParser *parser) {
 	AASTNode *left = parse_and(parser);
 	if (!left || parser->has_error) {
@@ -208,6 +197,7 @@ AASTNode *parse_or(AParser *parser) {
 	return left;
 }
 
+// &&. Создаёт Aast_binary
 AASTNode *parse_and(AParser *parser) {
 	AASTNode *left = parse_eq(parser);
 	if (!left || parser->has_error) {
@@ -234,6 +224,7 @@ AASTNode *parse_and(AParser *parser) {
 	return left;
 }
 
+// ==, != Создаёт Aast_binary
 AASTNode *parse_eq(AParser *parser) {
 	AASTNode *left = parse_rel(parser);
 	if (!left || parser->has_error) {
@@ -262,6 +253,7 @@ AASTNode *parse_eq(AParser *parser) {
 	return left;
 }
 
+// < <= > >=  Создаёт Aast_binary
 AASTNode *parse_rel(AParser *parser) {
 	AASTNode *left = parse_add(parser);
 	if (!left || parser->has_error) {
@@ -292,6 +284,7 @@ AASTNode *parse_rel(AParser *parser) {
 	return left;
 }
 
+// + -  Создаёт Aast_binary
 AASTNode *parse_add(AParser *parser) {
 	AASTNode *left = parse_mul(parser);
 	if (!left || parser->has_error) {
@@ -319,6 +312,7 @@ AASTNode *parse_add(AParser *parser) {
 	return left;
 }
 
+// * / %  Создаёт Aast_binary
 AASTNode *parse_mul(AParser *parser) {
 	AASTNode *left = parse_unary(parser);
 	if (!left || parser->has_error) {
@@ -348,11 +342,13 @@ AASTNode *parse_mul(AParser *parser) {
 	return left;
 }
 
+// + - ! Создаёт Aast_unary
 AASTNode *parse_unary(AParser *parser) {
 	if (aparser_check(parser, ATOKEN_PLUS) ||
 	    aparser_check(parser, ATOKEN_MINUS) ||
 	    aparser_check(parser, ATOKEN_BANG)) {
 		ATokenType op = aparser_advance(parser)->type;
+		// решаем случай +--+12
 		AASTNode *operand = parse_unary(parser);
 		if (!operand || parser->has_error) {
 			aast_free(operand);
@@ -370,8 +366,9 @@ AASTNode *parse_unary(AParser *parser) {
 	return parse_primary(parser);
 }
 
+//  Число или переменная
 AASTNode *parse_primary(AParser *parser) {
-	const AToken *token = aparser_peek(parser);
+	AToken *token = aparser_peek(parser);
 	if (!token) {
 		aparser_set_error(parser, "unexpected end of input");
 		return NULL;

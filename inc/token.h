@@ -28,11 +28,12 @@ typedef enum {
 } TokenType;
 
 typedef enum {
-    SEG_NONE = 0, // без кавычек: $VAR раскрывается, возможен word splitting
+    SEG_NONE = 0, // без кавычек: $VAR раскрывается, слова разделяются пробелом
     SEG_SINGLE,   // '...': литерал, $ не раскрывается
-    SEG_DOUBLE    // "...": $VAR раскрывается, без word splitting
+    SEG_DOUBLE    // "...": $VAR раскрывается, без разделения слов
 } SegmentMode;
 
+// сегмент слова
 typedef struct TokenSegment {
     char *text;
     int length;

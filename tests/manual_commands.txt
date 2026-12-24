@@ -404,3 +404,48 @@ unset x
 unset a
 unset b
 echo let-tests-finished
+
+# ulimit: show the current soft limits.
+ulimit -n
+ulimit -t
+ulimit -v
+
+# Expected: 64 twice if the current hard limit permits 64.
+# The subshell keeps the parent shell's limits unchanged.
+(ulimit -n 64; ulimit -n; sh -c 'ulimit -n')
+
+# Expected: diagnostics and status 1 for each invalid value.
+ulimit -n -1
+echo $?
+ulimit -n ""
+echo $?
+ulimit -n abc
+echo $?
+ulimit -v 18014398509481984
+echo $?
+ulimit -n 64 extra
+echo $?
+
+# time: measure a complete pipeline. Expected: abc and three timing lines on stderr.
+time printf abc | cat
+
+# Expected: status 1 (last stage fails).
+time true | false
+echo $?
+
+# Expected: status 0 after negation.
+time ! false
+echo $?
+
+# Expected: approximately 2 seconds of real time.
+time (sleep 1; sleep 1)
+
+# Expected: time is an ordinary argument, without a timing report.
+echo time
+
+# Expected: background job starts; wait waits for its timing report.
+time sleep 1 | cat &
+wait
+
+# Expected: both commands run in the current shell, then timing is printed.
+time { echo first; echo second; }

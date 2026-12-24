@@ -13,6 +13,7 @@ typedef enum {
     NODE_SUBSHELL,
     NODE_REDIR,
     NODE_NOT,
+    NODE_TIME,
     NODE_GROUP
 } NodeType;
 
@@ -78,13 +79,17 @@ typedef struct ExprNode {
         } not_expr;
 
         struct {
+            struct ExprNode *inner;
+        } time_expr;
+
+        struct {
             WordExpr word;
         } word;
     };
 } ExprNode;
 
 void free_word_expr(WordExpr *w);
-const char *binary_op_name(OpType op);
-const char *redir_op_name(RedirOp op);
+char *binary_op_name(OpType op);
+char *redir_op_name(RedirOp op);
 void print_ast(ExprNode *node, int indent);
 void free_ast(ExprNode *node);
