@@ -26,28 +26,16 @@ void wait_sigint_handler(int sig) {
     wait_interrupted = sig;
 }
 
-Builtin builtins[] = {
-    {"cd", builtin_cd},
-    {"pwd", builtin_pwd},
-    {"exit", builtin_exit},
-    {"exec", builtin_exec},
-    {"echo", builtin_echo},
-    {"help", builtin_help},
-    {"jobs", builtin_jobs},
-    {"fg", builtin_fg},
-    {"bg", builtin_bg},
-    {"kill", builtin_kill},
-    {"wait", builtin_wait},
-    {"umask", builtin_umask},
-    {"disown", builtin_disown},
-    {"set", builtin_set},
-    {"unset", builtin_unset},
-    {"export", builtin_export},
-    {"test", builtin_test},
-    {"let", builtin_let},
-    {"ulimit", builtin_ulimit},
-    {NULL, NULL}
-};
+Builtin builtins[] = {{"cd", builtin_cd},         {"pwd", builtin_pwd},
+                      {"exit", builtin_exit},     {"exec", builtin_exec},
+                      {"echo", builtin_echo},     {"help", builtin_help},
+                      {"jobs", builtin_jobs},     {"fg", builtin_fg},
+                      {"bg", builtin_bg},         {"kill", builtin_kill},
+                      {"wait", builtin_wait},     {"umask", builtin_umask},
+                      {"disown", builtin_disown}, {"set", builtin_set},
+                      {"unset", builtin_unset},   {"export", builtin_export},
+                      {"test", builtin_test},     {"let", builtin_let},
+                      {"ulimit", builtin_ulimit}, {NULL, NULL}};
 
 // Ишем встроенную функцию в массиве builtins
 int execute_builtin(char **args) {
@@ -102,7 +90,7 @@ int builtin_exit(char **args) {
         status = value;
     }
 
-    // Если мы внутри шелла 
+    // Если мы внутри шелла
     if (getpid() == shell_process_pid && is_interactive) {
         int has_stopped = 0;
         for (Job *job = job_table.head; job != NULL; job = job->next) {
@@ -285,7 +273,7 @@ int builtin_jobs(char **args) {
             marker = '-';
         }
 
-        const char *state = job->state == JOB_RUNNING  ? "Running" : "Stopped";
+        const char *state = job->state == JOB_RUNNING ? "Running" : "Stopped";
         printf("[%d]%c  %s\t\t%s\n", job->id, marker, state, job->command);
     }
 
@@ -386,8 +374,7 @@ int builtin_fg(char **args) {
 
     Job *cur = find_job_by_id(job_id);
     if (cur != NULL && calc_job_state(cur) == JOB_STOPPED) {
-        printf("\n[%d]+  Stopped\t\t%s\n", cur->id,
-                cur->command ? cur->command : "");
+        printf("\n[%d]+  Stopped\t\t%s\n", cur->id, cur->command ? cur->command : "");
     }
     update_jobs();
     return result;
@@ -424,11 +411,10 @@ int builtin_bg(char **args) {
     return 0;
 }
 
-
 int parse_signame(char *signame) {
     if (signame[0] >= '0' && signame[0] <= '9') {
         return atoi(signame);
-    } 
+    }
     if (strncmp(signame, "SIG", 3) == 0) {
         signame += sizeof(char) * 3;
     }
@@ -466,7 +452,7 @@ int builtin_kill(char **args) {
         fprintf(stderr, "not enough args in kill: kill [-s sig | -sig] pid | jobspec ...\n");
         return 1;
     }
-    
+
     int sig = SIGTERM;
     int arg_ind = 1;
 
@@ -502,6 +488,7 @@ int builtin_kill(char **args) {
     // отправляем всем аргументам либо ищем в таблице по %, либо сразу по пиду
     for (int i = arg_ind; args[i] != NULL; ++i) {
         char *target = args[i];
+        int kill_ok = 1;
 
         if (target[0] == '%') { // отправляем сигнал заданию
             Job *job = find_job_by_spec(target);
@@ -513,6 +500,7 @@ int builtin_kill(char **args) {
 
             if (is_interactive) { // в интерактивном режиме просто группу
                 if (kill(-job->pgid, sig) < 0) {
+                    kill_ok = 0;
                     fprintf(stderr, "kill\n");
                     status = 1;
                 }
@@ -521,9 +509,13 @@ int builtin_kill(char **args) {
                     // игнорируем ошибку "нет такого процесса"
                     if (proc->state != PROC_DONE && kill(proc->pid, sig) < 0 && errno != ESRCH) {
                         fprintf(stderr, "kill\n");
+                        kill_ok = 0;
                         status = 1;
                     }
                 }
+            }
+            if ((sig == SIGKILL || sig == SIGTERM) && kill_ok) {
+                printf("[%d] terminated %s\n", job->id, job->command);
             }
         } else { // отправляем сигнал процессу
             pid_t pid = (pid_t)atoi(target);
@@ -535,7 +527,12 @@ int builtin_kill(char **args) {
 
             if (kill(pid, sig) < 0) {
                 fprintf(stderr, "kill\n");
+                kill_ok = 0;
                 status = 1;
+            }
+
+            if ((sig == SIGKILL || sig == SIGTERM) && kill_ok) {
+                printf("terminated process with pid %d\n", pid);
             }
         }
     }
@@ -616,7 +613,7 @@ int builtin_wait(char **args) {
         }
         int job_id = job->id;
         pid_t pgid = job->pgid;
-        
+
         while (1) {
             if (wait_interrupted) {
                 update_jobs();
@@ -717,7 +714,6 @@ int builtin_wait(char **args) {
     return last_status;
 }
 
-
 // устанавливаем имя переменной
 int builtin_set(char **args) {
     if (args[1] == NULL || args[2] == NULL || args[3] != NULL) {
@@ -758,20 +754,18 @@ int builtin_export(char **args) {
 }
 
 int is_file_op(char *op) {
-    return strcmp(op, "-e") == 0 || strcmp(op, "-f") == 0 ||
-            strcmp(op, "-d") == 0 || strcmp(op, "-r") == 0 ||
-            strcmp(op, "-w") == 0 || strcmp(op, "-x") == 0;
+    return strcmp(op, "-e") == 0 || strcmp(op, "-f") == 0 || strcmp(op, "-d") == 0 ||
+           strcmp(op, "-r") == 0 || strcmp(op, "-w") == 0 || strcmp(op, "-x") == 0;
 }
 
 int is_line_op(char *op) {
-    return strcmp(op, "-z") == 0 || strcmp(op, "-n") == 0 ||
-            strcmp(op, "=") == 0 || strcmp(op, "!=") == 0;
+    return strcmp(op, "-z") == 0 || strcmp(op, "-n") == 0 || strcmp(op, "=") == 0 ||
+           strcmp(op, "!=") == 0;
 }
 
 int is_num_op(char *op) {
-    return strcmp(op, "-eq") == 0 || strcmp(op, "-ne") == 0 ||
-            strcmp(op, "-lt") == 0 || strcmp(op, "-le") == 0 ||
-            strcmp(op, "-gt") == 0 || strcmp(op, "-ge") == 0;
+    return strcmp(op, "-eq") == 0 || strcmp(op, "-ne") == 0 || strcmp(op, "-lt") == 0 ||
+           strcmp(op, "-le") == 0 || strcmp(op, "-gt") == 0 || strcmp(op, "-ge") == 0;
 }
 
 int is_num(char *arg) {
@@ -785,7 +779,7 @@ int is_num(char *arg) {
     if (len == 0) {
         return 0;
     }
-    for (int i = 0; i < len; ++ i) {
+    for (int i = 0; i < len; ++i) {
         if (!isdigit(arg[i])) {
             return 0;
         }
@@ -802,7 +796,7 @@ int builtin_test(char **args) {
     /* ! - отрицание результата, -е - файл существует,
     -f - обычный файл, -d - каталог, -r, -w, -x - доступен
     для чтения, записи или письма
-    -z - пустая строка, -n - непустая строка, = и != - 
+    -z - пустая строка, -n - непустая строка, = и != -
     равенство и неравенство строк
     -eq, -ne - числа равны или не равны, -lt, -le - < или <=^
     -gt, ge - >, >=     */
@@ -898,7 +892,6 @@ int builtin_test(char **args) {
         if (args[ind + 3] != NULL) {
             fprintf(stderr, "test: too many arguments\n");
             return 2;
-
         }
         if (is_num(args[ind]) == 0 || is_num(args[ind + 2]) == 0) {
             fprintf(stderr, "test: not num operands for num operation\n");
@@ -932,7 +925,6 @@ int builtin_test(char **args) {
     }
     return 2;
 }
-
 
 int builtin_let(char **args) {
     if (!args[1]) {

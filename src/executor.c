@@ -29,12 +29,12 @@ DisownedProc *disowned_procs = NULL;
 // Является ли функция встроенной
 int is_builtin(char *name) {
     return strcmp("echo", name) == 0 || strcmp("cd", name) == 0 || strcmp("pwd", name) == 0 ||
-            strcmp("help", name) == 0 || strcmp("exit", name) == 0 || strcmp("jobs", name) == 0 ||
-            strcmp("fg", name) == 0 || strcmp("bg", name) == 0 || strcmp("kill", name) == 0 ||
-            strcmp("wait", name) == 0 || strcmp("umask", name) == 0 || strcmp("disown", name) == 0 ||
-            strcmp("exec", name) == 0 || strcmp("set", name) == 0 || strcmp("unset", name) == 0 ||
-            strcmp("export", name) == 0 || strcmp("test", name) == 0 || strcmp("let", name) == 0 ||
-            strcmp("ulimit", name) == 0;
+           strcmp("help", name) == 0 || strcmp("exit", name) == 0 || strcmp("jobs", name) == 0 ||
+           strcmp("fg", name) == 0 || strcmp("bg", name) == 0 || strcmp("kill", name) == 0 ||
+           strcmp("wait", name) == 0 || strcmp("umask", name) == 0 || strcmp("disown", name) == 0 ||
+           strcmp("exec", name) == 0 || strcmp("set", name) == 0 || strcmp("unset", name) == 0 ||
+           strcmp("export", name) == 0 || strcmp("test", name) == 0 || strcmp("let", name) == 0 ||
+           strcmp("ulimit", name) == 0;
 }
 
 // Игнорируем сигналы
@@ -227,7 +227,8 @@ int execute_and_or(ExprNode *node, int bg, char *cmd_line) {
     return status;
 }
 
-int append_pipeline_command(ExprNode ***cmds, int **pipe_stderr, int *count, int *capacity, ExprNode *command) {
+int append_pipeline_command(ExprNode ***cmds, int **pipe_stderr, int *count, int *capacity,
+                            ExprNode *command) {
     if (*count == *capacity) {
         int new_capacity = *capacity == 0 ? 8 : *capacity * 2;
         ExprNode **new_cmds = realloc(*cmds, sizeof(**cmds) * new_capacity);
@@ -249,12 +250,14 @@ int append_pipeline_command(ExprNode ***cmds, int **pipe_stderr, int *count, int
     return 0;
 }
 
-int collect_pipeline(ExprNode *node, ExprNode ***cmds, int **pipe_stderr, int *count, int *capacity) {
+int collect_pipeline(ExprNode *node, ExprNode ***cmds, int **pipe_stderr, int *count,
+                     int *capacity) {
     if (node == NULL) {
         return 0;
     }
 
-    if (node->type == NODE_PIPELINE && (node->binary.op == OP_PIPE || node->binary.op == OP_PIPE_ERR)) {
+    if (node->type == NODE_PIPELINE &&
+        (node->binary.op == OP_PIPE || node->binary.op == OP_PIPE_ERR)) {
         if (collect_pipeline(node->binary.left, cmds, pipe_stderr, count, capacity) != 0) {
             return -1;
         }
@@ -544,6 +547,7 @@ int execute_pipeline(ExprNode *node, int bg, char *cmd_line) {
                     last_status = WEXITSTATUS(status);
                 } else if (WIFSIGNALED(status)) {
                     last_status = 128 + WTERMSIG(status);
+                    printf("\n");
                 } else {
                     last_status = 1;
                 }
@@ -573,7 +577,43 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     // собираем аргументы из сегментированных слов
     char **args = build_simple_argv(node, &argc);
     if (args == NULL) {
-        return 1;
+        int saved_stdout = dup(STDOUT_FILENO);
+        int saved_stdin = dup(STDIN_FILENO);
+        int saved_stderr = dup(STDERR_FILENO);
+        if (saved_stdout < 0 || saved_stdin < 0 || saved_stderr < 0) {
+            perror("mysh: dup");
+            if (saved_stdout >= 0) {
+                close(saved_stdout);
+            }
+            if (saved_stdin >= 0) {
+                close(saved_stdin);
+            }
+            if (saved_stderr >= 0) {
+                close(saved_stderr);
+            }
+            return 1;
+        }
+
+        if (apply_redirections(node->simple.redirs) != 0) {
+            dup2(saved_stdout, STDOUT_FILENO);
+            dup2(saved_stdin, STDIN_FILENO);
+            dup2(saved_stderr, STDERR_FILENO);
+            close(saved_stdout);
+            close(saved_stdin);
+            close(saved_stderr);
+            return 1;
+        }
+
+        fflush(stdout);
+        fflush(stderr);
+        dup2(saved_stdout, STDOUT_FILENO);
+        dup2(saved_stdin, STDIN_FILENO);
+        dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stdout);
+        close(saved_stdin);
+        close(saved_stderr);
+
+        return 0;
     }
     if (argc == 0) {
         free_argv(args);
@@ -721,6 +761,7 @@ int execute_simple(ExprNode *node, int bg, char *cmd_line) {
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     } else if (WIFSIGNALED(status)) {
+        printf("\n");
         return 128 + WTERMSIG(status);
     }
     return 1;
@@ -825,6 +866,7 @@ int execute_subshell(ExprNode *node, int bg, char *cmd_line) {
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     } else if (WIFSIGNALED(status)) {
+        printf("\n");
         return 128 + WTERMSIG(status);
     }
     return 1;
@@ -914,8 +956,8 @@ void print_time(char *name, double seconds) {
         seconds = 0;
     }
     long milliseconds = seconds * 1000 + 0.5;
-    fprintf(stderr, "%s\t%ldm%ld.%03lds\n", name, milliseconds / 60000,
-            (milliseconds / 1000) % 60, milliseconds % 1000);
+    fprintf(stderr, "%s\t%ldm%ld.%03lds\n", name, milliseconds / 60000, (milliseconds / 1000) % 60,
+            milliseconds % 1000);
 }
 
 int execute_time(ExprNode *node, int bg, char *cmd_line) {

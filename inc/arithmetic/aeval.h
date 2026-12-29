@@ -2,7 +2,6 @@
 
 #include "aast.h"
 
-
 int eval_node(AASTNode *node, int64_t *out, char **error);
 int eval_binary_op(ATokenType op, int64_t left, int64_t right, int64_t *out, char **error);
 int shell_var_set(char *name, int64_t value, char **error);

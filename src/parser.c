@@ -12,7 +12,7 @@
 // клонировании Token -> WordExpr
 int clone_token_to_word_expr(const Token *token, WordExpr *out) {
     memset(out, 0, sizeof(*out));
-    
+
     if (!token) {
         return 0;
     }
@@ -42,7 +42,7 @@ int clone_token_to_word_expr(const Token *token, WordExpr *out) {
             txt[len] = '\0';
             segs[i].text = txt;
             segs[i].length = token->segs[i].length; // копируем длину
-            segs[i].mode = token->segs[i].mode; // копируем мод
+            segs[i].mode = token->segs[i].mode;     // копируем мод
         }
 
         out->segs = segs;
@@ -77,7 +77,6 @@ int clone_token_to_word_expr(const Token *token, WordExpr *out) {
     }
     return 0;
 }
-
 
 void free_word_expr_array(WordExpr *args, int count) {
     if (!args) {
@@ -311,7 +310,7 @@ ExprNode *parse_list(Parser *parser, int in_group) { // in_group - в групп
     }
 
     while (p_match(parser, TOKEN_SEMICOLON) || p_match(parser, TOKEN_AMPERSAND) ||
-            p_match(parser, TOKEN_NEWLINE)) {
+           p_match(parser, TOKEN_NEWLINE)) {
         TokenType separator = p_previous(parser).type;
         OpType op = separator == TOKEN_AMPERSAND ? OP_AMPERSAND : OP_SEMICOLON;
         int has_newline = separator == TOKEN_NEWLINE;
@@ -324,7 +323,7 @@ ExprNode *parse_list(Parser *parser, int in_group) { // in_group - в групп
         // если были внутри группы - ждём }
         int group_end = in_group && is_reserved_word(p_peek(parser, 0), "}") &&
                         (separator == TOKEN_SEMICOLON || has_newline);
-        
+
         if (!p_check(parser, TOKEN_EOF) && !p_check(parser, TOKEN_RPAREN) && !group_end) {
             right = parse_and_or(parser);
             if (parser->has_error) {
@@ -422,7 +421,7 @@ ExprNode *parse_command(Parser *parser) {
     if (p_match(parser, TOKEN_LPAREN)) {
         return parse_subshell(parser);
     }
-    
+
     // группа ли
     if (is_reserved_word(p_peek(parser, 0), "{")) {
         p_advance(parser);
@@ -460,7 +459,7 @@ ExprNode *parse_subshell(Parser *parser) {
     return make_subshell(NODE_SUBSHELL, list, redirs);
 }
 
-// group = "{" linebreak list "}" redirection*
+// group = "{" linebreak list ; "}" redirection*
 ExprNode *parse_group(Parser *parser) {
     ExprNode *list = parse_list(parser, 1);
     if (parser->has_error) {
@@ -528,14 +527,12 @@ ExprNode *parse_simple(Parser *parser) {
     }
 
     if (!p_check(parser, TOKEN_WORD)) {
-        parser_error(parser, "expected command name");
-        free_ast(first_redir);
-        return NULL;
+        return make_simple(NODE_SIMPLE, first_redir, NULL, 0);
     }
     Token *command = p_advance(parser);
 
     ExprNode *last_redir = first_redir;
-    
+
     while (last_redir != NULL && last_redir->redir.next != NULL) {
         last_redir = last_redir->redir.next;
     }

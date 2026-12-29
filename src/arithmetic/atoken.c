@@ -22,15 +22,15 @@ int atokenlist_push(ATokenlist *list, AToken token) {
 }
 
 void atokenlist_free(ATokenlist *list) {
-	if (!list) {
-		return;
-	}
-	for (int i = 0; i < list->len; i++) {
-		free(list->data[i].data);
-		list->data[i].data = NULL;
-	}
-	free(list->data);
-	list->data = NULL;
-	list->len = 0;
-	list->cap = 0;
+    if (!list) {
+        return;
+    }
+    for (int i = 0; i < list->len; i++) {
+        free(list->data[i].data);
+        list->data[i].data = NULL;
+    }
+    free(list->data);
+    list->data = NULL;
+    list->len = 0;
+    list->cap = 0;
 }

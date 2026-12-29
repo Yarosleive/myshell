@@ -137,7 +137,8 @@ char *get_var_value(char *name) {
 // -1 - name error, 0 - added new var or modified existing var
 int set_var_value(char *name, char *value) {
     if (!var_name_is_ok(name)) {
-        fprintf(stderr, "Error: incorrect variable name. Should contain [A-Za-z_][A-Za-z0-9_]* only\n");
+        fprintf(stderr,
+                "Error: incorrect variable name. Should contain [A-Za-z_][A-Za-z0-9_]* only\n");
         return -1;
     }
     int ind = hash(name) % vars.capacity;
@@ -153,7 +154,7 @@ int set_var_value(char *name, char *value) {
         prev = cur;
         cur = cur->next;
     }
-    
+
     if (prev == NULL) { // 1-я нода в ячейке
         vars.buckets[ind] = make_var_node(name, value);
     } else { // добавление в список
@@ -163,7 +164,7 @@ int set_var_value(char *name, char *value) {
     ++(vars.count);
 
     // таблица заполнена на 3/4 - рехэш и увеличение
-    if ((vars.count + 1)  * 4 >= 3 * vars.capacity) {
+    if ((vars.count + 1) * 4 >= 3 * vars.capacity) {
         rehash_table(vars.capacity * 2);
     }
 
@@ -175,7 +176,7 @@ int delete_var(char *name) {
     int ind = hash(name) % vars.capacity;
 
     VarNode *prev = NULL;
-    VarNode*cur = vars.buckets[ind];
+    VarNode *cur = vars.buckets[ind];
     while (cur != NULL) {
         if (strcmp(cur->name, name) == 0) {
             if (prev == NULL) {
@@ -297,7 +298,7 @@ char **build_envp(void) {
     return envp;
 }
 
-// освобождаем массив строк 
+// освобождаем массив строк
 void free_envp(char **envp) {
     if (envp == NULL) {
         return;

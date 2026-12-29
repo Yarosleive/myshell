@@ -5,7 +5,7 @@
 #include <string.h>
 
 typedef enum {
-    TOKEN_WORD,     // word (состоит из 1 или более сегментов)
+    TOKEN_WORD, // word (состоит из 1 или более сегментов)
 
     // Operators
     TOKEN_PIPE,              // |
@@ -23,8 +23,8 @@ typedef enum {
     TOKEN_AMPERSAND_GG,      // &>>
     TOKEN_LESS_GREATER,      // <>
 
-    TOKEN_NEWLINE,           // перевод строки
-    TOKEN_EOF // end of file
+    TOKEN_NEWLINE, // перевод строки
+    TOKEN_EOF      // end of file
 } TokenType;
 
 typedef enum {
@@ -42,9 +42,9 @@ typedef struct TokenSegment {
 
 typedef struct {
     TokenType type;
-    char *value;         // склеенная строка для отладки/вывода (или NULL)
-    int length;          // длина value или 0
-    TokenSegment *segs;  // массив сегментов слова
+    char *value;        // склеенная строка для отладки/вывода (или NULL)
+    int length;         // длина value или 0
+    TokenSegment *segs; // массив сегментов слова
     int seg_len;
     int seg_cap;
 } Token;

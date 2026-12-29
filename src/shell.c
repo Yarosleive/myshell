@@ -62,14 +62,15 @@ void make_path(char *prompt, size_t cap, int continuation) {
 заменяем мей флаг ECHO в термиос*/
 void redraw_input(const char *prompt, const char *line, size_t length, size_t cursor) {
     write_terminal("\r", 1);
-    write_terminal(prompt, strlen(prompt)); // приглашение 
-    write_terminal(line, length); // строка
-    write_terminal("\033[K", 3); // справа от курсора всё очищаем
+    write_terminal(prompt, strlen(prompt)); // приглашение
+    write_terminal(line, length);           // строка
+    write_terminal("\033[K", 3);            // справа от курсора всё очищаем
 
     // если курсор не в конце - перемещаем его
     if (cursor < length) {
         char move_left[32];
-        int move_len = snprintf(move_left, sizeof(move_left), "\033[%zuD", length - cursor); // D - сдвиг курсора
+        int move_len = snprintf(move_left, sizeof(move_left), "\033[%zuD",
+                                length - cursor); // D - сдвиг курсора
         if (move_len > 0 && (size_t)move_len < sizeof(move_left)) {
             write_terminal(move_left, (size_t)move_len);
         }
@@ -89,11 +90,11 @@ int read_interactive_line(char *line, size_t cap, int continuation) {
     raw = original;
     // убираем ICANON - ввод по Enter и ЭХО - посимвольный вход
     // вместо ЭХО redraw_input
-    raw.c_lflag &= (tcflag_t)~(ICANON | ECHO);
-    raw.c_cc[VMIN] = 1; // read дожидается хотя бы 1 символа
-    raw.c_cc[VTIME] = 0; // таймаут отсутствует
+    raw.c_lflag &= (tcflag_t) ~(ICANON | ECHO);
+    raw.c_cc[VMIN] = 1;                               // read дожидается хотя бы 1 символа
+    raw.c_cc[VTIME] = 0;                              // таймаут отсутствует
     if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) < 0) { // устанавливаем настройки терминала
-    // TCSANOW - сразу же
+                                                      // TCSANOW - сразу же
         perror("mysh: tcsetattr");
         return -1;
     }
@@ -142,7 +143,7 @@ int read_interactive_line(char *line, size_t cap, int continuation) {
             continue;
         }
         if (ch == 8 || ch == 127) { // Backspace
-            if (cursor > 0) { // сдвигаем остаток строки на 1 символ
+            if (cursor > 0) {       // сдвигаем остаток строки на 1 символ
                 // перемещаем в (line + cursor - 1)
                 // (length - cursor + 1) байт начиная с (line + cursor)
                 memmove(line + cursor - 1, line + cursor, length - cursor + 1);
@@ -208,7 +209,7 @@ void init_shell() {
         if (setpgid(shell_pgid, shell_pgid) < 0) {
             perror("mysh: couldn't put shell in its own process group");
         }
-        
+
         tcsetpgrp(STDIN_FILENO, shell_pgid);
 
         signal(SIGINT, SIG_IGN);
@@ -224,7 +225,7 @@ void init_shell() {
 int open_group_depth(const char *line) {
     int depth = 0;
     int command_start = 1;
-    for (int i = 0; line[i] != '\0'; ) {
+    for (int i = 0; line[i] != '\0';) {
         char c = line[i];
         if (c == '\n') {
             command_start = 1;
@@ -284,15 +285,16 @@ int open_group_depth(const char *line) {
 
 int continue_line(char *line) {
     size_t len = strlen(line);
-    char quote = '\0'; // кавычка
-    int paren_depth = 0; // глубина скобок
-    int last_is_operator = 0; // в конце стоит оператор
+    char quote = '\0';          // кавычка
+    int paren_depth = 0;        // глубина скобок
+    int last_is_operator = 0;   // в конце стоит оператор
     char last_operator[4] = ""; // какой оператор в конце
 
     for (size_t i = 0; i < len; ++i) {
         char c = line[i];
         if (quote != '\0') { // внутри кавычек
-            if (quote == '"' && c == '\\' && i + 1 < len) { // экранированный символ в кавычках пропускаем
+            if (quote == '"' && c == '\\' &&
+                i + 1 < len) { // экранированный символ в кавычках пропускаем
                 ++i;
                 continue;
             }
@@ -303,7 +305,8 @@ int continue_line(char *line) {
             continue;
         }
         // '#' в самом начале или после пробела/одного из символов
-        if (c == '#' && (i == 0 || isspace(line[i - 1]) || strchr("|&;()<>\n", line[i - 1]) != NULL)) {
+        if (c == '#' &&
+            (i == 0 || isspace(line[i - 1]) || strchr("|&;()<>\n", line[i - 1]) != NULL)) {
             while (i < len && line[i] != '\n') {
                 ++i;
             }
@@ -313,7 +316,7 @@ int continue_line(char *line) {
             last_is_operator = 0;
             continue;
         }
-        if (c == '\\') { // обратный слэш вне кавычек
+        if (c == '\\') {                              // обратный слэш вне кавычек
             if (i + 1 < len && line[i + 1] == '\n') { // экранируем перенос строки
                 if (i + 2 == len) {
                     return 1; // обратный слэш в конце строки, ждём след ввод
@@ -349,8 +352,8 @@ int continue_line(char *line) {
         }
         if (c == '|' || c == '&' || c == '<' || c == '>') {
             size_t op_start = i;
-            while (i + 1 < len && (line[i + 1] == '|' || line[i + 1] == '&' ||
-                                   line[i + 1] == '<' || line[i + 1] == '>')) {
+            while (i + 1 < len && (line[i + 1] == '|' || line[i + 1] == '&' || line[i + 1] == '<' ||
+                                   line[i + 1] == '>')) {
                 ++i;
             }
             size_t op_len = i - op_start + 1;
@@ -374,16 +377,14 @@ int continue_line(char *line) {
         }
     }
 
-    if (quote != '\0' || paren_depth > 0 || open_group_depth(line) > 0) { // не закончена строка в кавычках или скобка не закрыта
+    if (quote != '\0' || paren_depth > 0 ||
+        open_group_depth(line) > 0) { // не закончена строка в кавычках или скобка не закрыта
         return 1;
     }
     // обработка незаконченного оператора в конце
-    if (last_is_operator && // заканчивается ли команд оператором бещ продолжения
+    if (last_is_operator &&
         (strcmp(last_operator, "|") == 0 || strcmp(last_operator, "|&") == 0 ||
-         strcmp(last_operator, "||") == 0 || strcmp(last_operator, "&&") == 0 ||
-         strcmp(last_operator, "<") == 0 || strcmp(last_operator, ">") == 0 ||
-         strcmp(last_operator, ">>") == 0 || strcmp(last_operator, "<>") == 0 ||
-         strcmp(last_operator, "&>") == 0 || strcmp(last_operator, "&>>") == 0)) {
+         strcmp(last_operator, "||") == 0 || strcmp(last_operator, "&&") == 0)) {
         return 1;
     }
     return 0; // строка не требует продолжения
@@ -393,7 +394,7 @@ int continue_line(char *line) {
 // нужна для склейки строк
 // возвращает 1 - строка изменена, 0 - не изменена
 int strip_line_continuation(char *line) {
-    
+
     size_t len = strlen(line);
     if (len < 2 || line[len - 1] != '\n') {
         return 0;
@@ -431,7 +432,7 @@ int strip_line_continuation(char *line) {
         }
     }
     if (quote == '\'') { // мы остались внутри кавычек, / - простой символ
-        return 0; 
+        return 0;
     }
     line[len - 2] = '\0'; // заменяем \ на \0
     return 1;
@@ -460,7 +461,7 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
         free(cmd_line_copy);
         return 2;
     }
-    
+
     if (dump_tokens) {
         print_tokens(&tokens);
         free_tokenlist(&tokens);
@@ -502,7 +503,7 @@ int run_command_line(char *line, int dump_tokens, int dump_ast) {
 // возвращает 2 по ошибке, иначе - shell_last_status
 int run_command_text(const char *text) {
     char buf[MAX_LINE * 4] = "";
-    size_t used = 0; // текущая длина строки
+    size_t used = 0;           // текущая длина строки
     const char *cursor = text; // указатель на непрочитанную часть текста
 
     while (*cursor != '\0') {
@@ -518,11 +519,11 @@ int run_command_text(const char *text) {
         buf[used] = '\0';
         cursor += part_len;
 
-        while (continue_line(buf)) { // дочитывание строки
+        while (continue_line(buf)) {            // дочитывание строки
             if (strip_line_continuation(buf)) { // убираем экранируемый перенос строки
-                used = strlen(buf); // пересчитываем длину
+                used = strlen(buf);             // пересчитываем длину
             }
-            
+
             if (*cursor == '\0') {
                 run_command_line(buf, 0, 0);
                 return 2;
@@ -598,7 +599,8 @@ int run_shell_loop(void) {
             result = read_shell_line(next_buf, sizeof(next_buf), 1);
 
             if (result <= 0) {
-                // в неинтерактивном режиме при незавершенной команде обрабатываем строку и завершаемся
+                // в неинтерактивном режиме при незавершенной команде обрабатываем строку и
+                // завершаемся
                 if (!is_interactive) {
                     run_command_line(full_line, 0, 0);
                     return 2;

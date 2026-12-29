@@ -6,8 +6,7 @@
 #include <stdlib.h>
 
 int is_operator_char(char c) {
-    return c == '|' || c == '&' || c == ';' ||
-        c == '>' || c == '<' || c == '(' || c == ')';
+    return c == '|' || c == '&' || c == ';' || c == '>' || c == '<' || c == '(' || c == ')';
 }
 
 int is_word_start(char c) {
@@ -391,15 +390,12 @@ void print_tokens(const Tokenlist *tokens) {
     for (int i = 0; i < tokens->len; i++) {
         const Token *token = &tokens->data[i];
 
-        printf(
-            "[%d] %-12s value='%s' length=%d segs=%d\n",
-            i, token_type_name(token->type),
-            token->value ? token->value : "", token->length, token->seg_len
-        );
+        printf("[%d] %-12s value='%s' length=%d segs=%d\n", i, token_type_name(token->type),
+               token->value ? token->value : "", token->length, token->seg_len);
         for (int s = 0; s < token->seg_len; ++s) {
-            const char *mode_name =
-                token->segs[s].mode == SEG_SINGLE ? "SINGLE" :
-                token->segs[s].mode == SEG_DOUBLE ? "DOUBLE" : "NONE";
+            const char *mode_name = token->segs[s].mode == SEG_SINGLE   ? "SINGLE"
+                                    : token->segs[s].mode == SEG_DOUBLE ? "DOUBLE"
+                                                                        : "NONE";
             printf("     seg[%d] %-6s '%s'\n", s, mode_name, token->segs[s].text);
         }
     }

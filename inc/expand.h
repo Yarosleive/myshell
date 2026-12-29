@@ -3,7 +3,6 @@
 #include "ast.h"
 #include "token.h"
 
-
 char *expand_seg(TokenSegment *seg);
 int push_word(char ***arr, int *n, char *s);
 

@@ -6,10 +6,10 @@
 #include <stdint.h>
 
 typedef struct {
-	ATokenlist *tokens;
-	int pos;
-	int has_error;
-	char *error_msg;
+    ATokenlist *tokens;
+    int pos;
+    int has_error;
+    char *error_msg;
 } AParser;
 
 void aparser_init(AParser *parser, ATokenlist *tokens);

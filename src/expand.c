@@ -34,7 +34,7 @@ char *expand_seg(TokenSegment *seg) {
         return NULL;
     }
 
-    for (int i = 0; i < n; ) {
+    for (int i = 0; i < n;) {
         char *add = s + i;
         int add_len = 1;
         int step = 1;
@@ -55,7 +55,7 @@ char *expand_seg(TokenSegment *seg) {
             while (e < n && is_var_char(s[e])) { // скипаем имя
                 e++;
             }
-            char *name = strndup(s + i + 1, (e - i - 1)); // копируем его
+            char *name = strndup(s + i + 1, (e - i - 1));  // копируем его
             char *val = name ? get_var_value(name) : NULL; // ищем значение
             free(name);
             add = val ? val : ""; // добавляем
@@ -79,7 +79,6 @@ char *expand_seg(TokenSegment *seg) {
     out[len] = '\0';
     return out;
 }
-
 
 int push_word(char ***arr, int *n, char *s) {
     char **t = realloc(*arr, sizeof(char *) * (*n + 2));
@@ -137,7 +136,7 @@ int expand_word_expr(WordExpr *w, int split, char ***out_words, int *out_count) 
         }
 
         // разбиение разрешено
-        for (char *p = exp; *p; ) {
+        for (char *p = exp; *p;) {
             if (is_space_char(*p)) {
                 if (cur || quoted) {
                     char *item = cur ? cur : strdup("");

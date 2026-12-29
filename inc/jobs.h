@@ -5,19 +5,11 @@
 
 #define MAX_JOBS 64
 
-typedef enum {
-    PROC_RUNNING,
-    PROC_STOPPED,
-    PROC_DONE
-} ProcState;
+typedef enum { PROC_RUNNING, PROC_STOPPED, PROC_DONE } ProcState;
 
-typedef enum {
-    JOB_RUNNING,
-    JOB_STOPPED,
-    JOB_DONE
-} JobState;
+typedef enum { JOB_RUNNING, JOB_STOPPED, JOB_DONE } JobState;
 
-typedef struct ProcNode{
+typedef struct ProcNode {
     ProcState state;
     pid_t pid;
     struct ProcNode *next;
@@ -70,7 +62,8 @@ int has_active_jobs(void);
 void update_job_pointers(void);
 int disown_job_processes(Job *job);
 
-void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count, ProcState *proc_states);
+void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count,
+                        ProcState *proc_states);
 void set_proc_state_by_pid(pid_t pid, ProcState st);
 void set_procs_running(Job *j);
 int has_stopped_procs(Job *j);

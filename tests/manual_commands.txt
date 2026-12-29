@@ -449,3 +449,13 @@ wait
 
 # Expected: both commands run in the current shell, then timing is printed.
 time { echo first; echo second; }
+
+printf "b\na\nc\n" | ./main -c "sort | head -n 2"
+printf "one\ntwo\nthree\nfour\n" | ./main -c "grep -v two | tr 'a-z' 'A-Z' | wc -l"
+./main -c "echo hello | cat | cat | sed 's/hello/ok/'"
+
+rm -f /tmp/p_in.txt /tmp/p_out.txt && printf "foo\nbar\nbaz\n" > /tmp/p_in.txt
+./main -c "cat < /tmp/p_in.txt | grep ba | tr a-z A-Z > /tmp/p_out.txt && cat /tmp/p_out.txt"
+
+./main -c "sh -c 'echo out; echo err >&2' |& cat"
+./main -c "sh -c 'echo out; echo err >&2' | cat" 2>/tmp/p_err.txt

@@ -75,7 +75,7 @@ Job *make_job(int id, pid_t pgid, pid_t pids[], int len, const char *command) {
     new->pgid = pgid;
     new->proc_list = make_proc_list(pids, len);
     new->len = len;
-    
+
     new->command = command != NULL ? strdup(command) : NULL;
     new->prev = NULL;
     new->next = NULL;
@@ -167,7 +167,8 @@ void update_disowned_processes(void) {
         do {
             pid = waitpid(cur->pid, &status, WNOHANG);
         } while (pid < 0 && errno == EINTR);
-        if ((pid > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) || (pid < 0 && errno == ECHILD)) {
+        if ((pid > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) ||
+            (pid < 0 && errno == ECHILD)) {
             // процесс завершился сам или по сигналу, либо был завершён до
             DisownedProc *next = cur->next;
             // сдвигаем прек либо некст прева
@@ -358,7 +359,8 @@ int has_active_jobs(void) {
 }
 
 // добавляем остановленное задание таблицу
-void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count, ProcState *proc_states) {
+void record_stopped_job(pid_t pgid, const char *cmd_line, pid_t *pids, int count,
+                        ProcState *proc_states) {
     int job_id = add_job(pgid, cmd_line, pids, count);
     Job *job = find_job_by_id(job_id);
     if (job != NULL) {

@@ -3,8 +3,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-
-
 typedef struct VarNode {
     char *name;
     char *value;

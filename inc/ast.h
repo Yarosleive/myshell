@@ -17,14 +17,7 @@ typedef enum {
     NODE_GROUP
 } NodeType;
 
-typedef enum {
-    OP_OR_IF,
-    OP_AND_IF,
-    OP_SEMICOLON,
-    OP_PIPE,
-    OP_PIPE_ERR,
-    OP_AMPERSAND
-} OpType;
+typedef enum { OP_OR_IF, OP_AND_IF, OP_SEMICOLON, OP_PIPE, OP_PIPE_ERR, OP_AMPERSAND } OpType;
 
 typedef enum {
     REDIR_LESS,

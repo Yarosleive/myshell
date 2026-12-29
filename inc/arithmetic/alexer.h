@@ -3,9 +3,9 @@
 #include "atoken.h"
 
 typedef struct {
-	char *input;
-	int pos;
-	int len;
+    char *input;
+    int pos;
+    int len;
 } ALexer;
 
 void alexer_init(ALexer *lexer, char *input);

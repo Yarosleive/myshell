@@ -28,7 +28,7 @@ char *word_expr_text(const WordExpr *w) {
     if (!w) {
         return "NULL";
     }
-    
+
     if (w->value) {
         return w->value;
     }
@@ -39,7 +39,8 @@ char *word_expr_text(const WordExpr *w) {
 }
 
 void free_word_expr(WordExpr *w) {
-    if (!w) return;
+    if (!w)
+        return;
     if (w->segs) {
         for (int i = 0; i < w->seg_len; ++i) {
             free(w->segs[i].text);
@@ -93,7 +94,8 @@ char *redir_op_name(RedirOp op) {
 }
 
 void print_ast(ExprNode *node, int indent) {
-    if (node == NULL) return;
+    if (node == NULL)
+        return;
 
     for (int i = 0; i < indent; i++) {
         printf("  ");
@@ -130,8 +132,7 @@ void print_ast(ExprNode *node, int indent) {
                     for (int j = 0; j <= indent + 1; j++) {
                         printf("  ");
                     }
-                    printf("[%s] \"%s\"\n",
-                           seg_mode_name(arg->segs[s].mode),
+                    printf("[%s] \"%s\"\n", seg_mode_name(arg->segs[s].mode),
                            arg->segs[s].text ? arg->segs[s].text : "");
                 }
             }
@@ -145,8 +146,7 @@ void print_ast(ExprNode *node, int indent) {
             break;
 
         case NODE_REDIR:
-            printf("NODE_REDIR (op: %s, file: \"%s\")\n",
-                   redir_op_name(node->redir.op),
+            printf("NODE_REDIR (op: %s, file: \"%s\")\n", redir_op_name(node->redir.op),
                    word_expr_text(&node->redir.fname));
             if (node->redir.next) {
                 print_ast(node->redir.next, indent);
@@ -187,8 +187,7 @@ void print_ast(ExprNode *node, int indent) {
             break;
 
         case NODE_ARG:
-            printf("NODE_ARG: \"%s\" (segs: %d)\n",
-                   word_expr_text(&node->word.word),
+            printf("NODE_ARG: \"%s\" (segs: %d)\n", word_expr_text(&node->word.word),
                    node->word.word.seg_len);
             break;
 
@@ -199,7 +198,8 @@ void print_ast(ExprNode *node, int indent) {
 }
 
 void free_ast(ExprNode *node) {
-    if (!node) return;
+    if (!node)
+        return;
     switch (node->type) {
         case NODE_LIST:
         case NODE_AND_OR:
